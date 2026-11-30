@@ -1,0 +1,82 @@
+import CoreVideo
+import Foundation
+import Observation
+
+/// Modèle de l'aperçu live : consomme une `FrameSource`, applique le preset
+/// courant via un `RenderPipeline`, publie la dernière frame rendue.
+///
+/// Découpage des responsabilités (cf. skill photokit) :
+/// - la SESSION caméra vit dans `CameraSource`, jamais dans la vue ;
+/// - ce modèle ne fait que consommer le flux et publier un résultat ;
+/// - la vue Metal ne fait que dessiner `latestFrame`.
+///
+/// `@MainActor` : `latestFrame` est lu par SwiftUI. Le rendu GPU, lui, ne
+/// s'exécute pas sur le main actor : `pipeline.render` est `async` et le
+/// travail Core Image part sur le GPU.
+@MainActor
+@Observable
+public final class PreviewModel {
+    public private(set) var latestFrame: Frame?
+    public private(set) var state: State = .idle
+    public private(set) var framesRendered = 0
+
+    public enum State: Equatable, Sendable {
+        case idle
+        case running
+        case failed(String)
+    }
+
+    @ObservationIgnored private let source: any FrameSource
+    @ObservationIgnored private let pipeline: any RenderPipeline
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    public init(source: any FrameSource, pipeline: any RenderPipeline) {
+        self.source = source
+        self.pipeline = pipeline
+    }
+
+    /// Démarre la source et la boucle de rendu. Idempotent.
+    public func start() {
+        guard task == nil else { return }
+        state = .running
+
+        let source = self.source
+        let pipeline = self.pipeline
+
+        task = Task { [weak self] in
+            do {
+                try await source.start()
+                for await frame in source.frames {
+                    if Task.isCancelled { break }
+                    // Une frame en retard est abandonnée par le flux
+                    // (bufferingNewest(1)) : on ne rend jamais du passé.
+                    let rendered = try await pipeline.render(frame)
+                    self?.publish(rendered)
+                }
+            } catch is CancellationError {
+                // Arrêt volontaire : pas une erreur.
+            } catch {
+                self?.fail(error)
+            }
+        }
+    }
+
+    /// Arrête la boucle et la source. Idempotent.
+    public func stop() {
+        task?.cancel()
+        task = nil
+        let source = self.source
+        Task { await source.stop() }
+        if case .running = state { state = .idle }
+    }
+
+    private func publish(_ frame: Frame) {
+        latestFrame = frame
+        framesRendered += 1
+    }
+
+    private func fail(_ error: Error) {
+        task = nil
+        state = .failed(String(describing: error))
+    }
+}
