@@ -1,26 +1,47 @@
 import AuraCore
 import SwiftUI
+import UIKit
 
-/// Écran caméra : aperçu live avec le preset appliqué, sélecteur en verre,
-/// grille et niveau désactivables.
+/// Écran caméra : aperçu live avec le preset appliqué, déclencheur, sélecteur
+/// en verre, grille et niveau désactivables.
+///
+/// Le cadrage est le contrat de cette app : l'aperçu montre le rapport natif du
+/// capteur (4:3), la photo est enregistrée à ce même rapport. Ce qu'on voit est
+/// ce qu'on obtient, sans recadrage après coup.
 ///
 /// Sur simulateur / sans caméra, la source échoue proprement et l'écran
 /// l'affiche, au lieu de rester noir sans explication.
 struct CameraScreen: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
 
+    @State private var camera: CameraSource
     @State private var model: PreviewModel
     @State private var level = LevelModel()
     @State private var group: PresetGroup = .ambiances
     @State private var selected: FilmPreset = PresetLibrary.initial
     @State private var compositionAids = true
+    @State private var flash: FlashMode = .off
+    @State private var isFrontCamera = false
+    @State private var isCapturing = false
+    @State private var shutterPulse = false
+    @State private var banner: Banner?
+    @State private var bannerTask: Task<Void, Never>?
 
     private let pipeline: CoreImagePipeline
+    private let store = PresetStore()
+
+    private struct Banner: Equatable {
+        let text: String
+        let isError: Bool
+    }
 
     init() {
         let pipeline = CoreImagePipeline()
+        let camera = CameraSource()
         self.pipeline = pipeline
-        _model = State(initialValue: PreviewModel(source: CameraSource(), pipeline: pipeline))
+        _camera = State(initialValue: camera)
+        _model = State(initialValue: PreviewModel(source: camera, pipeline: pipeline))
     }
 
     var body: some View {
@@ -28,18 +49,12 @@ struct CameraScreen: View {
             AuraBackdrop()
                 .ignoresSafeArea()
 
-            MetalPreviewView(frame: model.latestFrame)
-                .ignoresSafeArea()
-
-            CompositionOverlay(
-                isEnabled: compositionAids,
-                roll: level.roll,
-                isLevelValid: level.isMeasurementValid
-            )
-
             VStack(spacing: 0) {
                 topBar
-                Spacer()
+                Spacer(minLength: 8)
+                preview
+                Spacer(minLength: 8)
+                shutterRow
                 bottomBar
             }
 
@@ -48,18 +63,74 @@ struct CameraScreen: View {
             }
         }
         .foregroundStyle(AuraTheme.foreground(for: scheme))
-        .task {
-            model.start()
-            level.start()
-        }
+        .task { await restore() }
         .onDisappear {
             model.stop()
             level.stop()
         }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                model.start()
+                level.start()
+            case .background:
+                // Laisser une session caméra tourner en arrière-plan vide la
+                // batterie et iOS finit par la tuer.
+                model.stop()
+                level.stop()
+            default:
+                break
+            }
+        }
         .onChange(of: selected) { _, newValue in
             // Le preset est lu à chaque frame : le changement est immédiat.
             pipeline.preset = newValue.preset
+            persist()
         }
+        .onChange(of: compositionAids) { _, _ in persist() }
+    }
+
+    // MARK: - Aperçu
+
+    /// Rapport de forme réel du flux. Il sert à la fois à dimensionner la vue
+    /// et à recadrer la photo : une seule source de vérité pour les deux.
+    private var previewAspect: CGFloat {
+        guard let frame = model.latestFrame, frame.height > 0 else { return 4.0 / 3.0 }
+        return CGFloat(frame.width) / CGFloat(frame.height)
+    }
+
+    private var preview: some View {
+        ZStack {
+            MetalPreviewView(frame: model.latestFrame)
+
+            CompositionOverlay(
+                isEnabled: compositionAids,
+                roll: level.roll,
+                isLevelValid: level.isMeasurementValid
+            )
+        }
+        .aspectRatio(previewAspect, contentMode: .fit)
+        .clipped()
+        .overlay(alignment: .top) {
+            if let banner {
+                bannerView(banner)
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func bannerView(_ banner: Banner) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: banner.isError ? "exclamationmark.triangle" : "checkmark")
+                .font(.system(size: 11, weight: .semibold))
+            Text(banner.text)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
     }
 
     // MARK: - Haut de l'écran
@@ -69,6 +140,17 @@ struct CameraScreen: View {
             AuraWordmark(height: 20)
 
             Spacer()
+
+            if model.millisecondsPerFrame > 0 {
+                // Instrument de mise au point, pas décoration : c'est la seule
+                // mesure du coût réel du grain sur l'A15. À retirer quand les
+                // presets seront calés.
+                Text(String(format: "%.0f ms", model.millisecondsPerFrame))
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .opacity(0.35)
+                    .padding(.trailing, 4)
+            }
 
             Button {
                 withAnimation(.snappy(duration: 0.2)) {
@@ -91,6 +173,98 @@ struct CameraScreen: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
+    }
+
+    // MARK: - Déclencheur
+
+    private var shutterRow: some View {
+        HStack {
+            glassButton(
+                systemImage: flashSymbol,
+                isActive: flash != .off,
+                isEnabled: !isFrontCamera,
+                label: "Flash : \(flashLabel)"
+            ) {
+                flash = flash.next
+                camera.setFlash(flash)
+            }
+
+            Spacer()
+
+            shutterButton
+
+            Spacer()
+
+            glassButton(
+                systemImage: "arrow.triangle.2.circlepath.camera",
+                isActive: isFrontCamera,
+                isEnabled: true,
+                label: "Changer de caméra"
+            ) {
+                Task { await switchCamera() }
+            }
+        }
+        .padding(.horizontal, 34)
+        .padding(.vertical, 10)
+    }
+
+    private var shutterButton: some View {
+        Button {
+            capture()
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(.primary.opacity(0.9), lineWidth: 2.5)
+                    .frame(width: 68, height: 68)
+
+                Circle()
+                    .fill(.primary.opacity(isCapturing ? 0.4 : 0.92))
+                    .frame(width: 56, height: 56)
+                    .scaleEffect(shutterPulse ? 0.84 : 1)
+            }
+            .frame(width: 76, height: 76)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .disabled(isCapturing)
+        .accessibilityLabel("Prendre une photo")
+    }
+
+    private var flashSymbol: String {
+        switch flash {
+        case .off: "bolt.slash"
+        case .auto: "bolt.badge.a"
+        case .on: "bolt.fill"
+        }
+    }
+
+    private var flashLabel: String {
+        switch flash {
+        case .off: "désactivé"
+        case .auto: "automatique"
+        case .on: "activé"
+        }
+    }
+
+    private func glassButton(
+        systemImage: String,
+        isActive: Bool,
+        isEnabled: Bool,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .regular))
+                .frame(width: 42, height: 42)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .opacity(isEnabled ? (isActive ? 1 : 0.55) : 0.2)
+        .disabled(!isEnabled)
+        .accessibilityLabel(label)
     }
 
     // MARK: - Barre du bas
@@ -179,6 +353,108 @@ struct CameraScreen: View {
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    // MARK: - Capture
+
+    private func capture() {
+        guard !isCapturing else { return }
+        isCapturing = true
+        pulseShutter()
+
+        let aspect = previewAspect
+        let pipeline = self.pipeline
+        let camera = self.camera
+
+        Task {
+            defer { isCapturing = false }
+            do {
+                let photo = try await camera.capturePhoto()
+                // Le rendu 12 MP et l'encodage JPEG bloqueraient le main
+                // thread une fraction de seconde : on les sort de l'acteur.
+                let jpeg = try await Task.detached(priority: .userInitiated) {
+                    try pipeline.captureJPEG(from: photo.pixelBuffer, croppedTo: aspect)
+                }.value
+                try await PhotoLibrarySaver.save(jpeg: jpeg)
+                show(Banner(text: "Photo enregistrée", isError: false))
+            } catch {
+                show(Banner(text: message(for: error), isError: true))
+            }
+        }
+    }
+
+    private func pulseShutter() {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        withAnimation(.easeOut(duration: 0.08)) { shutterPulse = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(90))
+            withAnimation(.easeIn(duration: 0.18)) { shutterPulse = false }
+        }
+    }
+
+    private func switchCamera() async {
+        do {
+            try await camera.switchCamera()
+            isFrontCamera = camera.isUsingFrontCamera
+            if isFrontCamera, flash != .off {
+                // La caméra avant n'a pas de flash : garder l'intention
+                // affichée allumée serait un mensonge.
+                flash = .off
+                camera.setFlash(.off)
+            }
+        } catch {
+            show(Banner(text: message(for: error), isError: true))
+        }
+    }
+
+    private func message(for error: Error) -> String {
+        if let save = error as? PhotoLibrarySaver.SaveError {
+            return save.errorDescription ?? "Enregistrement impossible"
+        }
+        if let source = error as? FrameSourceError {
+            return switch source {
+            case .cameraUnavailable: "Caméra introuvable"
+            case .permissionDenied: "Accès caméra refusé"
+            case .configurationFailed(let reason): reason
+            case .decodeFailed(let reason): reason
+            case .captureUnavailable: "Capture indisponible sur cet appareil"
+            case .captureFailed(let reason): reason
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private func show(_ banner: Banner) {
+        withAnimation(.snappy(duration: 0.2)) { self.banner = banner }
+        bannerTask?.cancel()
+        bannerTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.25)) { self.banner = nil }
+        }
+    }
+
+    // MARK: - Mémoire
+
+    private func restore() async {
+        let saved = store.load(
+            fallback: .init(presetID: PresetLibrary.initial.id, compositionAids: true)
+        )
+        if let match = PresetLibrary.all.first(where: { $0.id == saved.presetID }) {
+            selected = match
+            pipeline.preset = match.preset
+            group = PresetGroup.allCases.first {
+                PresetLibrary.presets(in: $0).contains { $0.id == match.id }
+            } ?? .ambiances
+        }
+        compositionAids = saved.compositionAids
+
+        model.start()
+        level.start()
+    }
+
+    private func persist() {
+        store.save(.init(presetID: selected.id, compositionAids: compositionAids))
     }
 
     // MARK: - Erreur

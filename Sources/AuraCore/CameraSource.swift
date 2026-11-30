@@ -1,24 +1,63 @@
 @preconcurrency import AVFoundation
+import CoreImage
 import CoreVideo
 import Foundation
+import ImageIO
 
-/// Source de frames live depuis la caméra arrière.
+/// Intention de flash, indépendante d'AVFoundation pour que l'interface n'ait
+/// pas à importer le framework de capture.
+public enum FlashMode: String, CaseIterable, Sendable {
+    case off
+    case auto
+    case on
+
+    var avMode: AVCaptureDevice.FlashMode {
+        switch self {
+        case .off: .off
+        case .auto: .auto
+        case .on: .on
+        }
+    }
+
+    /// Cycle du bouton flash : éteint → automatique → allumé → éteint.
+    public var next: FlashMode {
+        switch self {
+        case .off: .auto
+        case .auto: .on
+        case .on: .off
+        }
+    }
+}
+
+/// Source de frames live depuis la caméra, et point d'entrée de la capture.
 ///
 /// Ne se teste PAS en CI ni en simulateur (aucune caméra) : uniquement sur
-/// appareil. Toute la logique testable vit dans `FileFrameSource` et dans la
-/// chaîne de rendu ; cette classe reste volontairement mince.
+/// appareil. Toute la logique testable vit dans `FileFrameSource`, dans
+/// `FrameCrop` et dans la chaîne de rendu ; cette classe reste volontairement
+/// mince et ne fait que piloter `AVCaptureSession`.
 ///
 /// Threading : `AVCaptureSession` est configurée et démarrée sur `sessionQueue`
 /// (jamais sur le main actor, `startRunning()` est bloquant). Les frames
-/// arrivent sur `outputQueue`, une file série distincte.
+/// arrivent sur `outputQueue`, une file série distincte. L'état partagé avec
+/// le main actor (`isCaptureAvailable`, flash, capture en cours) est protégé
+/// par `stateLock`.
 public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     public let frames: AsyncStream<Frame>
     private let continuation: AsyncStream<Frame>.Continuation
 
     private let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
+    private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "aura.camera.session")
     private let outputQueue = DispatchQueue(label: "aura.camera.output")
+
+    private let stateLock = NSLock()
+    private var videoInput: AVCaptureDeviceInput?
+    private var captureAvailable = false
+    private var frontCamera = false
+    private var flash: FlashMode = .off
+    private var captureInFlight = false
+    private var pendingCapture: CheckedContinuation<Frame, Error>?
 
     public override init() {
         let (stream, continuation) = AsyncStream<Frame>.makeStream(
@@ -29,13 +68,39 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         super.init()
     }
 
+    deinit {
+        continuation.finish()
+    }
+
+    // MARK: - État observable depuis le main actor
+
+    /// Faux si la session a refusé la sortie photo. L'aperçu fonctionne alors,
+    /// mais le déclencheur doit l'expliquer au lieu de ne rien faire.
+    public var isCaptureAvailable: Bool {
+        stateLock.withLock { captureAvailable }
+    }
+
+    public var isUsingFrontCamera: Bool {
+        stateLock.withLock { frontCamera }
+    }
+
+    public func setFlash(_ mode: FlashMode) {
+        stateLock.withLock { flash = mode }
+    }
+
+    public var flashMode: FlashMode {
+        stateLock.withLock { flash }
+    }
+
+    // MARK: - Cycle de vie
+
     public func start() async throws {
         try await Self.requestPermission()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
                 do {
                     try configure()
-                    session.startRunning()
+                    if !session.isRunning { session.startRunning() }
                     cont.resume()
                 } catch {
                     cont.resume(throwing: error)
@@ -45,13 +110,16 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     public func stop() async {
+        // On ne termine PAS `continuation` ici : `AsyncStream` ne se rouvre pas
+        // après `finish()`, et l'app doit pouvoir repasser au premier plan
+        // après un passage en arrière-plan. Le flux meurt avec l'objet.
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             sessionQueue.async { [self] in
                 if session.isRunning { session.stopRunning() }
                 cont.resume()
             }
         }
-        continuation.finish()
+        finish(.failure(FrameSourceError.captureFailed("session arrêtée")))
     }
 
     // MARK: - Configuration
@@ -62,9 +130,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
-        // 1080p suffit pour l'aperçu : 7,9 Mo par frame RGBA8.
-        // Le 12 MP n'est utilisé que pour la capture finale.
-        session.sessionPreset = .hd1920x1080
+        // `.photo` et pas `.hd1920x1080` : c'est le preset qui donne à la fois
+        // une sortie photo pleine résolution ET un flux vidéo pour l'aperçu.
+        // Avec `.hd1920x1080`, la session refuse `AVCapturePhotoOutput`.
+        session.sessionPreset = .photo
 
         guard let device = AVCaptureDevice.default(
             .builtInWideAngleCamera, for: .video, position: .back
@@ -82,6 +151,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
             throw FrameSourceError.configurationFailed("canAddInput")
         }
         session.addInput(input)
+        stateLock.withLock { videoInput = input }
 
         // BGRA : format natif de Core Image / Metal, pas de conversion YUV.
         videoOutput.videoSettings = [
@@ -93,14 +163,30 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         videoOutput.setSampleBufferDelegate(self, queue: outputQueue)
 
         guard session.canAddOutput(videoOutput) else {
-            throw FrameSourceError.configurationFailed("canAddOutput")
+            throw FrameSourceError.configurationFailed("canAddOutput video")
         }
         session.addOutput(videoOutput)
 
-        // Portrait : l'orientation est appliquée au capteur, pas au rendu.
-        if let connection = videoOutput.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
+        // La sortie photo peut être refusée selon l'appareil : ce n'est pas une
+        // raison de priver l'utilisateur de l'aperçu.
+        let canCapture = session.canAddOutput(photoOutput)
+        if canCapture {
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        }
+        stateLock.withLock { captureAvailable = canCapture }
+
+        applyOrientation()
+    }
+
+    /// Portrait : l'orientation est appliquée par la connexion, pas au rendu.
+    /// À refaire après chaque changement d'entrée, qui recrée les connexions.
+    private func applyOrientation() {
+        for output in [videoOutput as AVCaptureOutput, photoOutput] {
+            if let connection = output.connection(with: .video),
+               connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
         }
     }
 
@@ -116,7 +202,139 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
             throw FrameSourceError.permissionDenied
         }
     }
+
+    // MARK: - Bascule avant / arrière
+
+    public func switchCamera() async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            sessionQueue.async { [self] in
+                do {
+                    try rotateCamera()
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func rotateCamera() throws {
+        guard let current = stateLock.withLock({ videoInput }) else {
+            throw FrameSourceError.cameraUnavailable
+        }
+        let target: AVCaptureDevice.Position = current.device.position == .front ? .back : .front
+
+        guard let device = AVCaptureDevice.default(
+            .builtInWideAngleCamera, for: .video, position: target
+        ) else {
+            throw FrameSourceError.cameraUnavailable
+        }
+
+        let newInput: AVCaptureDeviceInput
+        do {
+            newInput = try AVCaptureDeviceInput(device: device)
+        } catch {
+            throw FrameSourceError.configurationFailed("rotation: \(error.localizedDescription)")
+        }
+
+        session.beginConfiguration()
+        session.removeInput(current)
+        if session.canAddInput(newInput) {
+            session.addInput(newInput)
+            stateLock.withLock {
+                videoInput = newInput
+                frontCamera = target == .front
+            }
+        } else if session.canAddInput(current) {
+            // Retour arrière : mieux vaut l'ancienne caméra que pas de caméra.
+            session.addInput(current)
+        }
+        session.commitConfiguration()
+
+        applyOrientation()
+    }
+
+    // MARK: - Capture
+
+    /// Capture une photo pleine résolution et rend ses pixels prêts à filtrer.
+    ///
+    /// Rend un `Frame` plutôt qu'un `CIImage` : c'est le type que la chaîne
+    /// consomme partout, il traverse proprement la frontière d'acteur, et la
+    /// photo devient un cas particulier du rendu au lieu d'un second chemin.
+    public func capturePhoto() async throws -> Frame {
+        guard isCaptureAvailable else {
+            throw FrameSourceError.captureUnavailable
+        }
+
+        let settings = AVCapturePhotoSettings()
+        let mode = flashMode
+        // Régler un mode non supporté lève une exception Objective-C : sur la
+        // caméra avant, il n'y a pas de flash du tout.
+        settings.flashMode = photoOutput.supportedFlashModes.contains(mode.avMode)
+            ? mode.avMode
+            : .off
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Frame, Error>) in
+            let alreadyRunning = stateLock.withLock { () -> Bool in
+                if captureInFlight { return true }
+                captureInFlight = true
+                pendingCapture = cont
+                return false
+            }
+            guard !alreadyRunning else {
+                cont.resume(throwing: FrameSourceError.captureFailed("capture déjà en cours"))
+                return
+            }
+            sessionQueue.async { [self] in
+                photoOutput.capturePhoto(with: settings, delegate: self)
+            }
+        }
+    }
+
+    /// Réveille l'appelant de la capture, une seule fois.
+    ///
+    /// Le verrou rend l'opération idempotente : les rappels du délégué peuvent
+    /// arriver dans plusieurs ordres (erreur, traitement, fin), et une
+    /// continuation ne se reprend jamais deux fois.
+    private func finish(_ result: Result<Frame, Error>) {
+        let pending = stateLock.withLock { () -> CheckedContinuation<Frame, Error>? in
+            let cont = pendingCapture
+            pendingCapture = nil
+            captureInFlight = false
+            return cont
+        }
+        guard let pending else { return }
+        switch result {
+        case .success(let frame): pending.resume(returning: frame)
+        case .failure(let error): pending.resume(throwing: error)
+        }
+    }
+
+    private func frame(from photo: AVCapturePhoto) throws -> Frame {
+        var image: CIImage
+
+        if let buffer = photo.pixelBuffer {
+            image = CIImage(cvPixelBuffer: buffer)
+        } else if let data = photo.fileDataRepresentation(),
+                  let decoded = CIImage(data: data) {
+            // Le JPEG du capteur porte parfois son orientation dans ses
+            // métadonnées ; `CIImage(data:)` ne l'applique pas tout seul.
+            let exif = decoded.properties[kCGImagePropertyOrientation as String] as? Int ?? 1
+            image = exif == 1 ? decoded : decoded.oriented(forExifOrientation: Int32(exif))
+        } else {
+            throw FrameSourceError.captureFailed("photo sans pixels exploitables")
+        }
+
+        let target = try PixelBufferFactory.make(
+            width: Int(image.extent.width.rounded()),
+            height: Int(image.extent.height.rounded())
+        )
+        CoreImagePipeline.sharedContext.render(image, to: target)
+        return Frame(pixelBuffer: target, timestamp: 0)
+    }
 }
+
+// MARK: - Flux vidéo
 
 extension CameraSource: AVCaptureVideoDataOutputSampleBufferDelegate {
     public func captureOutput(
@@ -127,5 +345,37 @@ extension CameraSource: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         continuation.yield(Frame(pixelBuffer: pixelBuffer, timestamp: time))
+    }
+}
+
+// MARK: - Photo
+
+extension CameraSource: AVCapturePhotoCaptureDelegate {
+    public func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        if let error {
+            finish(.failure(error))
+            return
+        }
+        do {
+            finish(.success(try frame(from: photo)))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    /// Filet de sécurité : si le traitement n'a jamais rappelé (échec matériel
+    /// silencieux), l'appelant ne doit pas rester suspendu indéfiniment.
+    public func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishCaptureFor resolvedSettings: AVCapturePhotoSettings,
+        error: Error?
+    ) {
+        if let error {
+            finish(.failure(error))
+        }
     }
 }

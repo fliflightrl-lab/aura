@@ -19,6 +19,12 @@ public final class PreviewModel {
     public private(set) var latestFrame: Frame?
     public private(set) var state: State = .idle
     public private(set) var framesRendered = 0
+    /// Coût moyen du rendu d'une frame, en millisecondes.
+    ///
+    /// C'est la seule mesure qui dit si le grain et la halation tiennent la
+    /// cadence sur l'A15 : aucun simulateur ne peut la donner. Elle alimente
+    /// le compteur affiché dans l'aperçu.
+    public private(set) var millisecondsPerFrame: Double = 0
 
     public enum State: Equatable, Sendable {
         case idle
@@ -50,8 +56,10 @@ public final class PreviewModel {
                     if Task.isCancelled { break }
                     // Une frame en retard est abandonnée par le flux
                     // (bufferingNewest(1)) : on ne rend jamais du passé.
+                    let start = DispatchTime.now().uptimeNanoseconds
                     let rendered = try await pipeline.render(frame)
-                    self?.publish(rendered)
+                    let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                    self?.publish(rendered, milliseconds: elapsed)
                 }
             } catch is CancellationError {
                 // Arrêt volontaire : pas une erreur.
@@ -70,9 +78,14 @@ public final class PreviewModel {
         if case .running = state { state = .idle }
     }
 
-    private func publish(_ frame: Frame) {
+    private func publish(_ frame: Frame, milliseconds: Double) {
         latestFrame = frame
         framesRendered += 1
+        // Moyenne glissante : une frame isolée à 40 ms ne doit pas faire
+        // clignoter le compteur sous les yeux de l'utilisateur.
+        millisecondsPerFrame = millisecondsPerFrame == 0
+            ? milliseconds
+            : millisecondsPerFrame * 0.85 + milliseconds * 0.15
     }
 
     private func fail(_ error: Error) {

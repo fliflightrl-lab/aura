@@ -1,6 +1,7 @@
 import CoreImage
 import CoreVideo
 import Foundation
+import ImageIO
 
 /// Chaîne de rendu Core Image : exposition, balance des blancs, tonalité,
 /// saturation, vignettage, halation et grain.
@@ -16,17 +17,26 @@ import Foundation
 /// Le `CIContext` est créé une seule fois : il est coûteux à instancier et
 /// c'est lui qui détient le cache GPU. Les presets, eux, changent librement.
 public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
-    private let context: CIContext
+    /// Contexte partagé par toute l'app.
+    ///
+    /// Instancier un `CIContext` coûte cher (compilation des kernels) et c'est
+    /// lui qui détient le cache GPU : l'aperçu, la capture photo et la vidéo
+    /// doivent passer par le même, sinon on paie trois fois.
+    ///
+    /// `nonisolated(unsafe)` : `CIContext` n'est pas déclaré `Sendable` par
+    /// Apple, mais il est documenté thread-safe et sans état mutable.
+    public nonisolated(unsafe) static let sharedContext = CIContext(options: [
+        // sRGB de travail : cohérent avec JPEG/HEIF, et évite un aller-retour
+        // de conversion de couleurs sur chaque frame.
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
+        .cacheIntermediates: false,
+    ])
+
+    private var context: CIContext { Self.sharedContext }
     private let lock = NSLock()
     private var _preset: AmbiancePreset
 
     public init(preset: AmbiancePreset = .identity) {
-        // sRGB de travail : cohérent avec JPEG/HEIF, et évite un aller-retour
-        // de conversion de couleurs sur chaque frame de l'aperçu.
-        self.context = CIContext(options: [
-            .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
-            .cacheIntermediates: false,
-        ])
         self._preset = preset.clamped()
     }
 
@@ -36,15 +46,59 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
     }
 
     public func render(_ frame: Frame) async throws -> Frame {
-        let preset = self.preset
-        let input = CIImage(cvPixelBuffer: frame.pixelBuffer)
-
-        // Preset neutre : on évite tout travail GPU et toute dérive de couleur.
-        let output = preset.isIdentity ? input : apply(preset, to: input)
-
-        let target = try Self.makeBuffer(width: frame.width, height: frame.height)
-        context.render(output, to: target)
+        let target = try render(frame.pixelBuffer, croppedTo: nil)
         return Frame(pixelBuffer: target, timestamp: frame.timestamp)
+    }
+
+    /// Rendu d'un buffer, synchrone, avec recadrage optionnel.
+    ///
+    /// Synchrone volontairement : la vidéo rend une frame toutes les 33 ms,
+    /// elle ne peut pas se payer un `await` et une tâche par frame.
+    ///
+    /// Le recadrage se fait AVANT les filtres : le grain et la halation sont
+    /// calibrés sur le grand côté de l'image, donc sur l'image finale.
+    public func render(_ buffer: CVPixelBuffer, croppedTo aspect: CGFloat?) throws -> CVPixelBuffer {
+        let image = prepared(CIImage(cvPixelBuffer: buffer), aspect: aspect)
+        let target = try Self.makeBuffer(
+            width: Int(image.extent.width.rounded()),
+            height: Int(image.extent.height.rounded())
+        )
+        context.render(image, to: target)
+        return target
+    }
+
+    /// Encode la photo finale en JPEG, avec le même recadrage que l'aperçu.
+    ///
+    /// JPEG et pas HEIF : c'est le format que tout accepte quand on partage,
+    /// et c'est celui que mood.camera écrit aussi.
+    public func captureJPEG(
+        from buffer: CVPixelBuffer,
+        croppedTo aspect: CGFloat?,
+        quality: Double = 0.95
+    ) throws -> Data {
+        let image = prepared(CIImage(cvPixelBuffer: buffer), aspect: aspect)
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let data = context.jpegRepresentation(
+                of: image,
+                colorSpace: colorSpace,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]
+              )
+        else {
+            throw FrameSourceError.captureFailed("encodage JPEG impossible")
+        }
+        return data
+    }
+
+    /// Applique le preset courant, et rien d'autre.
+    private func prepared(_ image: CIImage, aspect: CGFloat?) -> CIImage {
+        let preset = self.preset
+        var source = image
+        if let aspect {
+            source = source.cropped(aspect: aspect)
+        }
+        // Preset neutre : on évite tout travail GPU et toute dérive de couleur.
+        return preset.isIdentity ? source : apply(preset, to: source)
     }
 
     // MARK: - Chaîne de filtres
@@ -199,18 +253,6 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
     // MARK: - Tampons
 
     private static func makeBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
-        let attributes: [CFString: Any] = [
-            kCVPixelBufferMetalCompatibilityKey: true,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
-        ]
-        var buffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, width, height,
-            kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer
-        )
-        guard status == kCVReturnSuccess, let buffer else {
-            throw FrameSourceError.configurationFailed("CVPixelBufferCreate: \(status)")
-        }
-        return buffer
+        try PixelBufferFactory.make(width: width, height: height)
     }
 }

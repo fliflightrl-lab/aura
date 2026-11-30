@@ -45,4 +45,7 @@ public enum FrameSourceError: Error, Sendable {
     case permissionDenied
     case configurationFailed(String)
     case decodeFailed(String)
+    /// La session a refusé la sortie photo : l'aperçu marche, pas le déclencheur.
+    case captureUnavailable
+    case captureFailed(String)
 }
