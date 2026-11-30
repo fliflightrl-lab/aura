@@ -34,6 +34,9 @@ targets:
     type: framework
     platform: iOS
     deploymentTarget: "26.0"
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
     sources:
       - Sources/AuraCore
 
