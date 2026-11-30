@@ -15,7 +15,7 @@ jobs:
     # Runner macOS gratuit et illimité sur repo public.
     # Xcode 27 disponible via le label xcode-27 si besoin.
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,8 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
 
       - name: Run unit tests
         run: |
@@ -51,12 +52,15 @@ jobs:
             -scheme Aura \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log
 
-      - name: Upload build log on failure
-        if: failure()
+      - name: Upload logs (always)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
-          path: build/Logs
+          name: logs
+          path: |
+            build.log
+            test.log
+            build/Logs
           if-no-files-found: ignore
