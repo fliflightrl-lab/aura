@@ -11,7 +11,9 @@ import ImageIO
 public final class FileFrameSource: FrameSource {
     public let frames: AsyncStream<Frame>
     private let continuation: AsyncStream<Frame>.Continuation
-    private let pixelBuffer: CVPixelBuffer
+    /// Frame de référence décodée une fois. Stockée en `Frame` (et non en
+    /// `CVPixelBuffer` brut) car `Frame` porte le contrat Sendable : lecture seule.
+    private let base: Frame
     private let interval: Duration
     private let state = State()
 
@@ -24,7 +26,7 @@ public final class FileFrameSource: FrameSource {
         else {
             throw FrameSourceError.decodeFailed(url.lastPathComponent)
         }
-        self.pixelBuffer = try Self.makePixelBuffer(from: image)
+        self.base = Frame(pixelBuffer: try Self.makePixelBuffer(from: image), timestamp: 0)
         self.interval = .seconds(1.0 / Double(max(1, framesPerSecond)))
 
         let (stream, continuation) = AsyncStream<Frame>.makeStream(
@@ -35,11 +37,11 @@ public final class FileFrameSource: FrameSource {
     }
 
     public func start() async throws {
-        await state.start { [pixelBuffer, interval, continuation] in
+        await state.start { [base, interval, continuation] in
             Task.detached {
                 var tick = 0.0
                 while !Task.isCancelled {
-                    continuation.yield(Frame(pixelBuffer: pixelBuffer, timestamp: tick))
+                    continuation.yield(Frame(pixelBuffer: base.pixelBuffer, timestamp: tick))
                     tick += 1.0 / 30.0
                     try? await Task.sleep(for: interval)
                 }
