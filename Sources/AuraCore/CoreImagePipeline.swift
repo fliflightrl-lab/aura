@@ -3,10 +3,15 @@ import CoreVideo
 import Foundation
 
 /// Chaîne de rendu Core Image : exposition, balance des blancs, tonalité,
-/// saturation, vignettage. Le grain et la halation viennent dans un second
-/// temps (kernel Metal) et ne sont PAS appliqués ici.
+/// saturation, vignettage, halation et grain.
 ///
 /// Contrat `RenderPipeline` : lit `frame`, écrit dans un NOUVEAU buffer.
+///
+/// Le grain et la halation sont faits avec des filtres publics de Core Image,
+/// pas avec un kernel Metal. C'est un choix assumé : ça donne un rendu
+/// argentique visible tout de suite, testable, et ça laisse le kernel Metal
+/// pour l'optimisation, une fois qu'on saura sur l'iPhone combien de temps
+/// coûte chaque étage.
 ///
 /// Le `CIContext` est créé une seule fois : il est coûteux à instancier et
 /// c'est lui qui détient le cache GPU. Les presets, eux, changent librement.
@@ -87,8 +92,85 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
             ])
         }
 
+        // 6. Halation, puis 7. grain : dans cet ordre, le grain se pose sur le
+        // halo au lieu d'être noyé dedans.
+        if p.halation > 0 {
+            result = applyHalation(result, amount: p.halation, extent: extent)
+        }
+        if p.grain > 0 {
+            result = applyGrain(result, amount: p.grain, extent: extent)
+        }
+
         // Les filtres peuvent déborder de l'étendue d'origine : on recadre.
         return result.cropped(to: extent)
+    }
+
+    // MARK: - Halation
+
+    /// Halo chaud autour des hautes lumières, comme la lumière qui traverse la
+    /// base d'un film et revient par le dos.
+    private func applyHalation(_ image: CIImage, amount: Double, extent: CGRect) -> CIImage {
+        // 1. Ne garder que les hautes lumières : tout ce qui est sombre tombe
+        //    au noir, tout ce qui approche du blanc reste.
+        let highlights = image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
+            "inputBiasVector": CIVector(x: -0.62, y: -0.62, z: -0.62, w: 0),
+        ])
+
+        // 2. Le halo est un flou large. Le rayon suit la taille de l'image pour
+        //    que l'aperçu 1080p et la capture 12 MP donnent le même rendu.
+        let radius = max(extent.width, extent.height) * 0.012
+        let blurred = highlights
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .cropped(to: extent)
+
+        // 3. Teinte chaude : la halation argentique est rouge-orangée, jamais
+        //    blanche.
+        let warm = blurred.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1.0, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.38, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0.14, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: amount * 0.85),
+        ])
+
+        // 4. Écran : la lumière s'ajoute sans écraser ce qui est déjà clair.
+        return warm
+            .applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+            .cropped(to: extent)
+    }
+
+    // MARK: - Grain
+
+    /// Grain argentique : du bruit monochrome, fin, qui bouge à chaque frame.
+    private func applyGrain(_ image: CIImage, amount: Double, extent: CGRect) -> CIImage {
+        guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else {
+            return image
+        }
+
+        // Bruit monochrome : si les trois canaux ne reçoivent pas la même
+        // valeur, on obtient du bruit coloré, qui ne ressemble à aucun grain.
+        // L'alpha fixe l'intensité du mélange.
+        let gray = noise.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.34, y: 0.34, z: 0.32, w: 0),
+            "inputGVector": CIVector(x: 0.34, y: 0.34, z: 0.32, w: 0),
+            "inputBVector": CIVector(x: 0.34, y: 0.34, z: 0.32, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: amount * 0.6),
+        ])
+
+        // Le grain doit vivre : sans décalage par frame, le motif reste figé et
+        // l'image ressemble à une photo scannée posée sur une vidéo.
+        let scale: CGFloat = 2.2
+        let seed = CGFloat.random(in: 0..<2048)
+        let offset = gray
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: seed, y: seed * 0.37))
+            .cropped(to: extent)
+
+        return offset
+            .applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+            .cropped(to: extent)
     }
 
     // MARK: - Tampons

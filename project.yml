@@ -16,6 +16,9 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     sources:
       - Sources/Aura
     dependencies:
@@ -27,6 +30,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: "Aura utilise l'appareil photo pour capturer vos photos."
         NSPhotoLibraryAddUsageDescription: "Aura enregistre vos photos dans votre photothèque."
+        NSMotionUsageDescription: "Aura lit l'inclinaison du téléphone pour afficher le niveau à bulle."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
 
