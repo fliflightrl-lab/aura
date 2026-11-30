@@ -1,0 +1,60 @@
+name: Aura
+options:
+  bundleIdPrefix: com.fliflightmc
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  Aura:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Sources/Aura
+    dependencies:
+      - target: AuraCore
+    info:
+      path: Sources/Aura/Info.plist
+      properties:
+        CFBundleDisplayName: Aura
+        UILaunchScreen: {}
+        NSCameraUsageDescription: "Aura utilise l'appareil photo pour capturer vos photos."
+        NSPhotoLibraryAddUsageDescription: "Aura enregistre vos photos dans votre photothèque."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+
+  AuraCore:
+    type: framework
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Sources/AuraCore
+
+  AuraCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Tests/AuraCoreTests
+    dependencies:
+      - target: AuraCore
+
+schemes:
+  Aura:
+    build:
+      targets:
+        Aura: all
+        AuraCoreTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AuraCoreTests

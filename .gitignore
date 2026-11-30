@@ -1,0 +1,18 @@
+# Xcode / XcodeGen
+*.xcodeproj
+*.xcworkspace
+!*.xcodeproj/project.pbxproj
+xcuserdata/
+DerivedData/
+build/
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Secrets de signature
+*.p12
+*.mobileprovision
+*.cer
+ExportOptions.plist
+.env
