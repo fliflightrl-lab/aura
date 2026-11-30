@@ -192,11 +192,13 @@ private func spread(_ buffer: CVPixelBuffer, samples: Int = 24) throws -> Int {
     let before = try pixel(withoutGlow, x: 79, y: 128)
     let after = try pixel(withGlow, x: 79, y: 128)
     let far = try pixel(withGlow, x: 4, y: 4)
+    let core = try pixel(withGlow, x: 128, y: 128)
 
     #expect(before.r < 4, "hors du carré et sans halation, l'image doit être noire : \(before)")
     #expect(after.r > before.r + 12, "pas de halo : \(before) -> \(after)")
     #expect(after.r > after.b, "la halation doit être chaude, pas blanche : \(after)")
     #expect(far.r < 4, "le halo ne doit pas envahir toute l'image : \(far)")
+    #expect(core.r > 200, "le halo ne doit pas éteindre la haute lumière : \(core)")
 }
 
 @Test func higherTemperatureShiftsTowardRed() async throws {

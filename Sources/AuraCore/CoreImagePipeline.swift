@@ -118,12 +118,22 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
     private func applyHalation(_ image: CIImage, amount: Double, extent: CGRect) -> CIImage {
         // 1. Ne garder que les hautes lumières : tout ce qui est sombre tombe
         //    au noir, tout ce qui approche du blanc reste.
-        let highlights = image.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
-            "inputBiasVector": CIVector(x: -0.62, y: -0.62, z: -0.62, w: 0),
-        ])
+        //
+        //    Le `CIColorClamp` n'est pas décoratif : le biais du `CIColorMatrix`
+        //    s'applique à TOUS les pixels, donc le fond noir devient -0,62. Sans
+        //    bornage, le flou mélange +0,38 (le blanc) avec -0,62 (le noir) et
+        //    sort une valeur négative au bord : le halo s'annule lui-même.
+        let highlights = image
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
+                "inputBiasVector": CIVector(x: -0.62, y: -0.62, z: -0.62, w: 0),
+            ])
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
 
         // 2. Le halo est un flou large. Le rayon suit la taille de l'image pour
         //    que l'aperçu 1080p et la capture 12 MP donnent le même rendu.
