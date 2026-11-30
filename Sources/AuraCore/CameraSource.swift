@@ -55,6 +55,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
     private var captureAvailable = false
     private var frontCamera = false
     private var flash: FlashMode = .off
@@ -412,25 +413,35 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     ///
     /// Rend les réglages que l'encodeur doit attendre pour accepter ces
     /// échantillons : ils dépendent du matériel, donc de la session.
+    ///
+    /// Il faut l'entrée ET la sortie : une `AVCaptureAudioDataOutput` seule ne
+    /// reçoit rien, il n'y a pas de source audio dans la session.
     private func attachAudio() -> [String: Any]? {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return nil }
         guard !session.outputs.contains(where: { $0 === audioOutput }) else {
             return audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
         }
+        guard let device = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: device)
+        else { return nil }
 
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
-        audioOutput.audioSettings = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 44_100.0,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 96_000,
-        ]
+        guard session.canAddInput(input) else { return nil }
+        session.addInput(input)
+
+        // On ne règle PAS `audioSettings` : indisponible sur iOS. La sortie
+        // livre le format natif du micro, et c'est le writer qui convertit
+        // vers l'AAC — d'où les réglages recommandés qu'on lui rend.
         audioOutput.setSampleBufferDelegate(self, queue: audioQueue)
 
-        guard session.canAddOutput(audioOutput) else { return nil }
+        guard session.canAddOutput(audioOutput) else {
+            session.removeInput(input)
+            return nil
+        }
         session.addOutput(audioOutput)
+        stateLock.withLock { audioInput = input }
         return audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
     }
 
@@ -438,6 +449,12 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         guard session.outputs.contains(where: { $0 === audioOutput }) else { return }
         session.beginConfiguration()
         session.removeOutput(audioOutput)
+        let input = stateLock.withLock { () -> AVCaptureDeviceInput? in
+            let current = audioInput
+            audioInput = nil
+            return current
+        }
+        if let input { session.removeInput(input) }
         session.commitConfiguration()
     }
 
@@ -525,12 +542,20 @@ extension CameraSource: AVCapturePhotoCaptureDelegate {
             finish(.failure(error))
         }
     }
+}
 
-    /// Filet de sécurité : si le traitement n'a jamais rappelé (échec matériel
-    /// silencieux), l'appelant ne doit pas rester suspendu indéfiniment.
-    public func photoOutput(
+/// Filet de sécurité : si le traitement n'a jamais rappelé (échec matériel
+/// silencieux), l'appelant ne doit pas rester suspendu indéfiniment.
+///
+/// `AVCaptureResolvedPhotoSettings`, pas `AVCapturePhotoSettings` : avec le
+/// mauvais type, la méthode ne correspondait à aucune exigence du protocole et
+/// n'était jamais appelée.
+extension CameraSource {
+    // `@objc` explicite : dans une extension sans conformance, la méthode ne
+    // serait pas exposée à Objective-C, donc jamais retrouvée par sélecteur.
+    @objc public func photoOutput(
         _ output: AVCapturePhotoOutput,
-        didFinishCaptureFor resolvedSettings: AVCapturePhotoSettings,
+        didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
         error: Error?
     ) {
         if let error {
