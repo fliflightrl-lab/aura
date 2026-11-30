@@ -48,8 +48,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     private let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    private let audioOutput = AVCaptureAudioDataOutput()
     private let sessionQueue = DispatchQueue(label: "aura.camera.session")
     private let outputQueue = DispatchQueue(label: "aura.camera.output")
+    private let audioQueue = DispatchQueue(label: "aura.camera.audio")
 
     private let stateLock = NSLock()
     private var videoInput: AVCaptureDeviceInput?
@@ -58,6 +60,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     private var flash: FlashMode = .off
     private var captureInFlight = false
     private var pendingCapture: CheckedContinuation<Frame, Error>?
+    /// Dernière taille de frame vue : c'est elle qui dimensionne l'encodeur,
+    /// qui exige ses dimensions avant la première image.
+    private var lastFrameSize: CGSize?
+    private var recording: VideoRecording?
 
     public override init() {
         let (stream, continuation) = AsyncStream<Frame>.makeStream(
@@ -110,12 +116,22 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     public func stop() async {
+        // Un enregistrement en cours ne survit pas à l'arrêt de la session :
+        // il n'y aurait plus de frames pour le terminer proprement.
+        let pending = stateLock.withLock { () -> VideoRecording? in
+            let current = recording
+            recording = nil
+            return current
+        }
+        pending?.cancel()
+
         // On ne termine PAS `continuation` ici : `AsyncStream` ne se rouvre pas
         // après `finish()`, et l'app doit pouvoir repasser au premier plan
         // après un passage en arrière-plan. Le flux meurt avec l'objet.
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             sessionQueue.async { [self] in
                 if session.isRunning { session.stopRunning() }
+                detachAudio()
                 cont.resume()
             }
         }
@@ -332,6 +348,125 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         CoreImagePipeline.sharedContext.render(image, to: target)
         return Frame(pixelBuffer: target, timestamp: 0)
     }
+
+    // MARK: - Enregistrement vidéo
+
+    /// Démarre un enregistrement filtré.
+    ///
+    /// `renderer` reçoit la frame brute et un buffer du pool de l'encodeur :
+    /// c'est l'appelant qui décide du rendu, la caméra ne sait rien des presets.
+    ///
+    /// Le micro est optionnel. Refusé, la vidéo part sans piste audio : mieux
+    /// vaut une vidéo muette qu'un bouton qui ne fait rien.
+    public func startRecording(renderer: @escaping VideoRecording.Renderer) async throws -> URL {
+        _ = await Self.requestMicrophone()
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+            sessionQueue.async { [self] in
+                do {
+                    let audio = attachAudio()
+                    guard let size = stateLock.withLock({ lastFrameSize }) else {
+                        throw FrameSourceError.captureFailed(
+                            "aucune image pour démarrer l'enregistrement"
+                        )
+                    }
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("aura-\(UUID().uuidString).mov")
+                    let target = Self.videoSize(for: size)
+                    let recording = try VideoRecording(
+                        url: url,
+                        width: Int(target.width),
+                        height: Int(target.height),
+                        audioSettings: audio,
+                        renderer: renderer
+                    )
+                    stateLock.withLock { self.recording = recording }
+                    cont.resume(returning: url)
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Ferme le fichier en cours et rend son URL.
+    public func stopRecording() async throws -> URL {
+        let recording = stateLock.withLock { () -> VideoRecording? in
+            let current = self.recording
+            self.recording = nil
+            return current
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            sessionQueue.async { [self] in
+                detachAudio()
+                cont.resume()
+            }
+        }
+        guard let recording else {
+            throw FrameSourceError.captureFailed("aucun enregistrement en cours")
+        }
+        return try await recording.finish()
+    }
+
+    /// Branche le micro sur la session, si l'autorisation le permet.
+    ///
+    /// Rend les réglages que l'encodeur doit attendre pour accepter ces
+    /// échantillons : ils dépendent du matériel, donc de la session.
+    private func attachAudio() -> [String: Any]? {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return nil }
+        guard !session.outputs.contains(where: { $0 === audioOutput }) else {
+            return audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
+        }
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        audioOutput.audioSettings = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 44_100.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 96_000,
+        ]
+        audioOutput.setSampleBufferDelegate(self, queue: audioQueue)
+
+        guard session.canAddOutput(audioOutput) else { return nil }
+        session.addOutput(audioOutput)
+        return audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
+    }
+
+    private func detachAudio() {
+        guard session.outputs.contains(where: { $0 === audioOutput }) else { return }
+        session.beginConfiguration()
+        session.removeOutput(audioOutput)
+        session.commitConfiguration()
+    }
+
+    private static func requestMicrophone() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .audio)
+        default:
+            return false
+        }
+    }
+
+    /// Taille d'encodage : rapport conservé, grand côté plafonné à 1920, et
+    /// dimensions paires (H.264 y tient ou refuse le fichier).
+    ///
+    /// Avec le preset `.photo`, la sortie vidéo peut livrer bien plus que
+    /// 1080p ; au-delà de cette limite l'encodeur échoue. Réduire ne change
+    /// pas le cadrage, seulement la définition du fichier.
+    static func videoSize(for size: CGSize) -> CGSize {
+        let longEdge = max(size.width, size.height)
+        guard longEdge > 0 else { return CGSize(width: 2, height: 2) }
+        let scale = longEdge > 1920 ? 1920 / longEdge : 1
+        return CGSize(
+            width: max(2, (size.width * scale / 2).rounded(.down) * 2),
+            height: max(2, (size.height * scale / 2).rounded(.down) * 2)
+        )
+    }
 }
 
 // MARK: - Flux vidéo
@@ -342,11 +477,35 @@ extension CameraSource: AVCaptureVideoDataOutputSampleBufferDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+
+        // Le micro passe par le même délégué, sur une autre file. On teste
+        // l'identité de la sortie : c'est le seul moyen de distinguer les deux.
+        if output === audioOutput {
+            stateLock.withLock { recording }?.appendAudio(sampleBuffer)
+            return
+        }
+
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
-        continuation.yield(Frame(pixelBuffer: pixelBuffer, timestamp: time))
+
+        let size = CGSize(
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer)
+        )
+        let active = stateLock.withLock { () -> VideoRecording? in
+            lastFrameSize = size
+            return recording
+        }
+        active?.appendVideo(pixelBuffer, at: time)
+
+        continuation.yield(Frame(pixelBuffer: pixelBuffer, timestamp: time.seconds))
     }
 }
+
+/// Le micro se déclare à part : `AVCaptureAudioDataOutput` exige son propre
+/// protocole, distinct de celui de la vidéo. La méthode, elle, est commune —
+/// c'est celle de `AVCaptureOutputSampleBufferDelegate`, déjà écrite ci-dessus.
+extension CameraSource: AVCaptureAudioDataOutputSampleBufferDelegate {}
 
 // MARK: - Photo
 

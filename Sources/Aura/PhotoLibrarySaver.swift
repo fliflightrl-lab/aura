@@ -37,6 +37,29 @@ enum PhotoLibrarySaver {
         }
     }
 
+    /// Écrit une vidéo déjà encodée dans la pellicule.
+    ///
+    /// `PHAssetCreationRequest` prend l'URL telle quelle : pas de copie
+    /// intermédiaire, le fichier temporaire peut être supprimé après.
+    static func save(video url: URL) async throws {
+        try await requestAuthorization()
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: url, options: nil)
+            } completionHandler: { success, error in
+                if success {
+                    cont.resume()
+                } else {
+                    cont.resume(throwing: SaveError.failed(
+                        error?.localizedDescription ?? "écriture impossible"
+                    ))
+                }
+            }
+        }
+    }
+
     private static func requestAuthorization() async throws {
         switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
         case .authorized, .limited:

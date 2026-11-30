@@ -30,6 +30,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: "Aura utilise l'appareil photo pour capturer vos photos."
         NSPhotoLibraryAddUsageDescription: "Aura enregistre vos photos dans votre photothèque."
+        NSMicrophoneUsageDescription: "Aura utilise le micro pour le son de vos vidéos."
         NSMotionUsageDescription: "Aura lit l'inclinaison du téléphone pour afficher le niveau à bulle."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -2,12 +2,12 @@ import AuraCore
 import SwiftUI
 import UIKit
 
-/// Écran caméra : aperçu live avec le preset appliqué, déclencheur, sélecteur
-/// en verre, grille et niveau désactivables.
+/// Écran caméra : aperçu live avec le preset appliqué, déclencheur photo ou
+/// vidéo, sélecteur en verre, grille et niveau désactivables.
 ///
 /// Le cadrage est le contrat de cette app : l'aperçu montre le rapport natif du
-/// capteur (4:3), la photo est enregistrée à ce même rapport. Ce qu'on voit est
-/// ce qu'on obtient, sans recadrage après coup.
+/// capteur (4:3), la photo est enregistrée à ce même rapport, et la vidéo aussi.
+/// Ce qu'on voit est ce qu'on obtient, sans recadrage après coup.
 ///
 /// Sur simulateur / sans caméra, la source échoue proprement et l'écran
 /// l'affiche, au lieu de rester noir sans explication.
@@ -27,6 +27,11 @@ struct CameraScreen: View {
     @State private var shutterPulse = false
     @State private var banner: Banner?
     @State private var bannerTask: Task<Void, Never>?
+    @State private var mode: CaptureMode = .photo
+    @State private var isRecording = false
+    @State private var recordingStart: Date?
+    @State private var elapsed: TimeInterval = 0
+    @State private var elapsedTask: Task<Void, Never>?
 
     private let pipeline: CoreImagePipeline
     private let store = PresetStore()
@@ -34,6 +39,19 @@ struct CameraScreen: View {
     private struct Banner: Equatable {
         let text: String
         let isError: Bool
+    }
+
+    /// Ce que fait le déclencheur : une photo, ou une vidéo filtrée.
+    private enum CaptureMode: String, CaseIterable {
+        case photo
+        case video
+
+        var title: String {
+            switch self {
+            case .photo: "PHOTO"
+            case .video: "VIDÉO"
+            }
+        }
     }
 
     init() {
@@ -53,7 +71,8 @@ struct CameraScreen: View {
                 topBar
                 Spacer(minLength: 8)
                 preview
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
+                modeSwitch
                 shutterRow
                 bottomBar
             }
@@ -75,15 +94,20 @@ struct CameraScreen: View {
                 level.start()
             case .background:
                 // Laisser une session caméra tourner en arrière-plan vide la
-                // batterie et iOS finit par la tuer.
-                model.stop()
-                level.stop()
+                // batterie et iOS finit par la tuer. On clôt l'enregistrement
+                // AVANT d'arrêter la session : après, plus aucune frame.
+                Task {
+                    await stopVideo()
+                    model.stop()
+                    level.stop()
+                }
             default:
                 break
             }
         }
         .onChange(of: selected) { _, newValue in
-            // Le preset est lu à chaque frame : le changement est immédiat.
+            // Le preset est lu à chaque frame : le changement est immédiat,
+            // y compris pendant un enregistrement.
             pipeline.preset = newValue.preset
             persist()
         }
@@ -141,6 +165,22 @@ struct CameraScreen: View {
 
             Spacer()
 
+            if isRecording {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 7, height: 7)
+                    Text(elapsedLabel)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(.primary.opacity(0.08)))
+                .padding(.trailing, 6)
+                .accessibilityLabel("Enregistrement en cours, \(elapsedLabel)")
+            }
+
             if model.millisecondsPerFrame > 0 {
                 // Instrument de mise au point, pas décoration : c'est la seule
                 // mesure du coût réel du grain sur l'A15. À retirer quand les
@@ -175,6 +215,36 @@ struct CameraScreen: View {
         .padding(.top, 6)
     }
 
+    // MARK: - Mode
+
+    private var modeSwitch: some View {
+        HStack(spacing: 2) {
+            ForEach(CaptureMode.allCases, id: \.self) { candidate in
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) { mode = candidate }
+                } label: {
+                    Text(candidate.title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.0)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5)
+                        .background {
+                            if mode == candidate {
+                                Capsule().fill(.primary.opacity(0.16))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .disabled(isRecording)
+                .opacity(isRecording && mode != candidate ? 0.3 : 1)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.primary.opacity(0.05)))
+        .padding(.bottom, 2)
+        .accessibilityLabel("Mode de capture")
+    }
+
     // MARK: - Déclencheur
 
     private var shutterRow: some View {
@@ -182,8 +252,8 @@ struct CameraScreen: View {
             glassButton(
                 systemImage: flashSymbol,
                 isActive: flash != .off,
-                isEnabled: !isFrontCamera,
-                label: "Flash : \(flashLabel)"
+                isEnabled: mode == .photo && !isFrontCamera,
+                label: mode == .photo ? "Flash : \(flashLabel)" : "Flash indisponible en vidéo"
             ) {
                 flash = flash.next
                 camera.setFlash(flash)
@@ -198,7 +268,7 @@ struct CameraScreen: View {
             glassButton(
                 systemImage: "arrow.triangle.2.circlepath.camera",
                 isActive: isFrontCamera,
-                isEnabled: true,
+                isEnabled: !isRecording,
                 label: "Changer de caméra"
             ) {
                 Task { await switchCamera() }
@@ -210,17 +280,36 @@ struct CameraScreen: View {
 
     private var shutterButton: some View {
         Button {
-            capture()
+            switch mode {
+            case .photo:
+                capture()
+            case .video:
+                if isRecording {
+                    Task { await stopVideo() }
+                } else {
+                    startVideo()
+                }
+            }
         } label: {
             ZStack {
                 Circle()
                     .strokeBorder(.primary.opacity(0.9), lineWidth: 2.5)
                     .frame(width: 68, height: 68)
 
-                Circle()
-                    .fill(.primary.opacity(isCapturing ? 0.4 : 0.92))
-                    .frame(width: 56, height: 56)
-                    .scaleEffect(shutterPulse ? 0.84 : 1)
+                if mode == .video {
+                    // Le carré rouge est le signal universel du « ça tourne ».
+                    RoundedRectangle(cornerRadius: isRecording ? 5 : 27, style: .continuous)
+                        .fill(.red)
+                        .frame(
+                            width: isRecording ? 28 : 54,
+                            height: isRecording ? 28 : 54
+                        )
+                } else {
+                    Circle()
+                        .fill(.primary.opacity(isCapturing ? 0.4 : 0.92))
+                        .frame(width: 56, height: 56)
+                        .scaleEffect(shutterPulse ? 0.84 : 1)
+                }
             }
             .frame(width: 76, height: 76)
             .contentShape(.circle)
@@ -228,7 +317,21 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .disabled(isCapturing)
-        .accessibilityLabel("Prendre une photo")
+        .animation(.snappy(duration: 0.22), value: isRecording)
+        .accessibilityLabel(accessibilityShutterLabel)
+    }
+
+    private var accessibilityShutterLabel: String {
+        switch (mode, isRecording) {
+        case (.photo, _): "Prendre une photo"
+        case (.video, true): "Arrêter l'enregistrement"
+        case (.video, false): "Démarrer un enregistrement"
+        }
+    }
+
+    private var elapsedLabel: String {
+        let total = Int(elapsed)
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     private var flashSymbol: String {
@@ -355,7 +458,7 @@ struct CameraScreen: View {
         }
     }
 
-    // MARK: - Capture
+    // MARK: - Photo
 
     private func capture() {
         guard !isCapturing else { return }
@@ -391,6 +494,67 @@ struct CameraScreen: View {
             withAnimation(.easeIn(duration: 0.18)) { shutterPulse = false }
         }
     }
+
+    // MARK: - Vidéo
+
+    private func startVideo() {
+        guard !isRecording else { return }
+        isRecording = true
+        pulseShutter()
+
+        let pipeline = self.pipeline
+        let camera = self.camera
+
+        Task {
+            do {
+                // Le rendu passe par le même preset que l'aperçu et la photo :
+                // une seule chaîne, donc un seul rendu à maintenir.
+                _ = try await camera.startRecording { source, destination in
+                    pipeline.render(source, croppedTo: nil, into: destination)
+                    return true
+                }
+                recordingStart = Date()
+                elapsed = 0
+                startElapsedClock()
+            } catch {
+                isRecording = false
+                show(Banner(text: message(for: error), isError: true))
+            }
+        }
+    }
+
+    private func stopVideo() async {
+        guard isRecording else { return }
+        isRecording = false
+        elapsedTask?.cancel()
+        elapsedTask = nil
+        recordingStart = nil
+
+        let camera = self.camera
+        do {
+            let url = try await camera.stopRecording()
+            try await PhotoLibrarySaver.save(video: url)
+            try? FileManager.default.removeItem(at: url)
+            show(Banner(text: "Vidéo enregistrée", isError: false))
+        } catch {
+            show(Banner(text: message(for: error), isError: true))
+        }
+        elapsed = 0
+    }
+
+    private func startElapsedClock() {
+        elapsedTask?.cancel()
+        elapsedTask = Task {
+            while !Task.isCancelled {
+                if let recordingStart {
+                    elapsed = Date().timeIntervalSince(recordingStart)
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    // MARK: - Caméra
 
     private func switchCamera() async {
         do {
