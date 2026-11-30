@@ -4,7 +4,8 @@ import SwiftUI
 struct AuraApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            CameraScreen()
+                .preferredColorScheme(.dark)
         }
     }
 }
