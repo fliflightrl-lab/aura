@@ -1,43 +1,48 @@
+import CoreVideo
 import Foundation
 
 /// Seam critique du projet.
 ///
 /// La CI (GitHub Actions) n'a pas de caméra, et le simulateur iOS non plus.
-/// Toute la pipeline de rendu doit donc accepter une source de frames
-/// interchangeable : capteur live en production, fichier image/vidéo en test.
+/// Toute la pipeline de rendu consomme donc une source de frames
+/// interchangeable : capteur live en production, fichier image en test.
 ///
-/// Sans ce seam dès le premier jour, l'ajouter plus tard revient à réécrire
-/// la gestion des timestamps, de l'orientation, du backpressure et de la fin
-/// de flux. Voir docs/CONSTRAINTS.md.
+/// Les frames restent des `CVPixelBuffer` (côté GPU) de bout en bout :
+/// aucune copie vers la RAM entre la capture et le rendu Core Image.
 public protocol FrameSource: AnyObject, Sendable {
+    /// Flux de frames. Se termine quand la source est arrêtée.
+    var frames: AsyncStream<Frame> { get }
+
     /// Démarre la production de frames.
     func start() async throws
 
-    /// Arrête la production et libère les ressources.
+    /// Arrête la production et termine le flux `frames`.
     func stop() async
 }
 
-/// Une frame unique, déjà orientée, prête pour le rendu.
-public struct Frame: Sendable {
-    public let width: Int
-    public let height: Int
-    public let bytesPerRow: Int
-    public let pixelData: Data
+/// Une frame prête pour le rendu.
+///
+/// `@unchecked Sendable` : un `CVPixelBuffer` n'est pas déclaré `Sendable`
+/// par Apple, mais il est thread-safe en lecture. Par contrat, une `Frame`
+/// n'est JAMAIS modifiée après sa création : le rendu écrit dans un autre
+/// buffer, jamais dans celui-ci.
+public struct Frame: @unchecked Sendable {
+    public let pixelBuffer: CVPixelBuffer
+    /// Horodatage de présentation en secondes (horloge de la source).
+    public let timestamp: Double
 
-    public init(width: Int, height: Int, bytesPerRow: Int, pixelData: Data) {
-        self.width = width
-        self.height = height
-        self.bytesPerRow = bytesPerRow
-        self.pixelData = pixelData
+    public init(pixelBuffer: CVPixelBuffer, timestamp: Double) {
+        self.pixelBuffer = pixelBuffer
+        self.timestamp = timestamp
     }
+
+    public var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
+    public var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
 }
 
-/// Pipeline de rendu d'ambiance.
-///
-/// TODO (session Opus) : trancher Core Image vs Metal shader custom,
-/// le format de travail (RGBA8 vs RGBA16F) et le budget mémoire.
-/// Contrainte mesurée : 12 MP en RGBA16F = 93 Mo par buffer,
-/// soit 372 Mo pour 4 passes. L'iPhone 14 a 6 Go.
-public protocol RenderPipeline: Sendable {
-    func render(_ frame: Frame) async throws -> Frame
+public enum FrameSourceError: Error, Sendable {
+    case cameraUnavailable
+    case permissionDenied
+    case configurationFailed(String)
+    case decodeFailed(String)
 }
