@@ -185,12 +185,18 @@ private func spread(_ buffer: CVPixelBuffer, samples: Int = 24) throws -> Int {
     let withGlow = try await glowing.render(input).pixelBuffer
 
     // Le carré blanc de 96 px est centré dans 256 px : son bord gauche est en
-    // x = 80. On mesure 2 px à gauche, là où le halo doit déborder.
-    let before = try pixel(withoutGlow, x: 78, y: 128)
-    let after = try pixel(withGlow, x: 78, y: 128)
+    // x = 80. On mesure juste à l'extérieur du bord (x = 79), là où le halo doit
+    // déborder, et dans le coin opposé, où il ne doit rien se passer. Mesurer à
+    // 1 px du bord plutôt qu'à 5 rend le test indépendant de la largeur exacte
+    // du flou : au bord, le halo vaut toujours environ la moitié du maximum.
+    let before = try pixel(withoutGlow, x: 79, y: 128)
+    let after = try pixel(withGlow, x: 79, y: 128)
+    let far = try pixel(withGlow, x: 4, y: 4)
 
-    #expect(after.r > before.r + 10, "pas de halo : \(before) -> \(after)")
+    #expect(before.r < 4, "hors du carré et sans halation, l'image doit être noire : \(before)")
+    #expect(after.r > before.r + 12, "pas de halo : \(before) -> \(after)")
     #expect(after.r > after.b, "la halation doit être chaude, pas blanche : \(after)")
+    #expect(far.r < 4, "le halo ne doit pas envahir toute l'image : \(far)")
 }
 
 @Test func higherTemperatureShiftsTowardRed() async throws {

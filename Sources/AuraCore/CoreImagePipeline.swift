@@ -60,11 +60,17 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
             ])
         }
 
-        // 2. Balance des blancs (température en K, teinte vert/magenta)
+        // 2. Balance des blancs (température en K, teinte vert/magenta).
+        //
+        // `CITemperatureAndTint` mappe `inputNeutral` (la lumière de la scène)
+        // VERS `inputTargetNeutral` (la lumière du rendu) : augmenter la cible
+        // refroidit donc l'image. Nos presets expriment l'inverse — plus le
+        // nombre est haut, plus le rendu est chaud — d'où l'inversion ici,
+        // ancrée à 6500 K pour que le neutre reste neutre.
         if p.temperature != 6500 || p.tint != 0 {
             result = result.applyingFilter("CITemperatureAndTint", parameters: [
                 "inputNeutral": CIVector(x: 6500, y: 0),
-                "inputTargetNeutral": CIVector(x: p.temperature, y: p.tint * 100),
+                "inputTargetNeutral": CIVector(x: 13000 - p.temperature, y: -p.tint * 100),
             ])
         }
 
@@ -121,23 +127,30 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
 
         // 2. Le halo est un flou large. Le rayon suit la taille de l'image pour
         //    que l'aperçu 1080p et la capture 12 MP donnent le même rendu.
-        let radius = max(extent.width, extent.height) * 0.012
+        //    2,5 % du grand côté : c'est large, mais un halo de 3 px ne se voit
+        //    pas — c'est justement l'ampleur du halo qui fait le « film ».
+        let radius = max(extent.width, extent.height) * 0.025
         let blurred = highlights
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: extent)
 
         // 3. Teinte chaude : la halation argentique est rouge-orangée, jamais
-        //    blanche.
+        //    blanche. L'intensité passe par les gains RVB, pas par l'alpha :
+        //    un alpha < 1 sur une image prémultipliée donne un mélange dont le
+        //    résultat dépend du mode de composition, et donc un halo fantôme.
         let warm = blurred.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 1.0, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 0.38, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 0.14, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: amount * 0.85),
+            "inputRVector": CIVector(x: amount, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: amount * 0.45, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: amount * 0.18, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
         ])
 
-        // 4. Écran : la lumière s'ajoute sans écraser ce qui est déjà clair.
+        // 4. Addition : la lumière du halo s'ajoute à l'image. L'addition est
+        //    ce que fait physiquement la halation, et contrairement au mode
+        //    écran elle ne dépend pas de l'alpha du calque.
         return warm
-            .applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
             .cropped(to: extent)
     }
 
