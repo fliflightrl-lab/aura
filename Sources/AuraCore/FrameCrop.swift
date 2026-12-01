@@ -50,6 +50,36 @@ public enum FrameCrop {
 
         return extent
     }
+
+    /// Taille de sortie après recadrage à `aspect`, en pixels entiers.
+    ///
+    /// L'encodeur vidéo exige ses dimensions AVANT la première frame : sans
+    /// cette fonction, un cadrage 16:9 serait encodé dans un buffer 4:3 et
+    /// l'image serait étirée à la lecture.
+    ///
+    /// Un rapport absurde rend la taille telle quelle : on ne devine pas un
+    /// cadrage qu'on ne sait pas calculer.
+    public static func size(_ size: CGSize, croppedTo aspect: CGFloat?) -> CGSize {
+        guard let aspect, aspect.isFinite, aspect > 0,
+              size.width >= 1, size.height >= 1
+        else { return size }
+
+        let current = size.width / size.height
+
+        if current > aspect {
+            let width = (size.height * aspect).rounded(.down)
+            guard width >= 1 else { return size }
+            return CGSize(width: width, height: size.height)
+        }
+
+        if current < aspect {
+            let height = (size.width / aspect).rounded(.down)
+            guard height >= 1 else { return size }
+            return CGSize(width: size.width, height: height)
+        }
+
+        return size
+    }
 }
 
 extension CIImage {

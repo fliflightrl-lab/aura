@@ -29,6 +29,25 @@ public enum FlashMode: String, CaseIterable, Sendable {
     }
 }
 
+/// Objectif arrière utilisé par la session.
+///
+/// Le 0.5× n'est pas un cran de zoom : c'est un autre capteur, donc un autre
+/// appareil à brancher dans la session. Deux optiques, un seul état — si
+/// l'ultra grand-angle manque, on ne l'annonce pas.
+public enum CameraLens: String, CaseIterable, Identifiable, Sendable {
+    case ultraWide
+    case wide
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .ultraWide: "0.5×"
+        case .wide: "1×"
+        }
+    }
+}
+
 /// Source de frames live depuis la caméra, et point d'entrée de la capture.
 ///
 /// Ne se teste PAS en CI ni en simulateur (aucune caméra) : uniquement sur
@@ -58,6 +77,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     private var audioInput: AVCaptureDeviceInput?
     private var captureAvailable = false
     private var frontCamera = false
+    private var lens: CameraLens = .wide
     private var flash: FlashMode = .off
     private var captureInFlight = false
     private var pendingCapture: CheckedContinuation<Frame, Error>?
@@ -89,6 +109,20 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
 
     public var isUsingFrontCamera: Bool {
         stateLock.withLock { frontCamera }
+    }
+
+    /// Optique arrière réellement branchée dans la session.
+    public var currentLens: CameraLens {
+        stateLock.withLock { lens }
+    }
+
+    /// Vrai si l'appareil possède un capteur ultra grand-angle arrière.
+    ///
+    /// Lu à chaque appel : le matériel ne change pas, mais cette valeur
+    /// décide de l'affichage d'un bouton — un état figé au démarrage
+    /// afficherait un 0.5× qui ne fait rien.
+    public var isUltraWideAvailable: Bool {
+        AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) != nil
     }
 
     public func setFlash(_ mode: FlashMode) {
@@ -223,10 +257,13 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     // MARK: - Bascule avant / arrière
 
     public func switchCamera() async throws {
+        // La position voulue est lue avant d'entrer dans la file : `[self]`
+        // dans le bloc et l'état partagé derrière le verrou suffisent.
+        let position: AVCaptureDevice.Position = isUsingFrontCamera ? .back : .front
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
                 do {
-                    try rotateCamera()
+                    try replaceCamera(position: position, lens: .wide)
                     cont.resume()
                 } catch {
                     cont.resume(throwing: error)
@@ -235,15 +272,45 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
-    private func rotateCamera() throws {
+    /// Bascule d'optique arrière : 1× ↔ 0.5×.
+    ///
+    /// Refusé sur la caméra avant : l'iPhone n'a pas d'ultra grand-angle à
+    /// l'avant, et changer de capteur en douce serait un mensonge sur ce que
+    /// l'utilisateur voit.
+    public func setLens(_ next: CameraLens) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            sessionQueue.async { [self] in
+                do {
+                    try replaceCamera(position: .back, lens: next)
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Branche un autre appareil dans la session, en gardant le reste intact.
+    ///
+    /// Si le nouvel appareil est refusé, l'ancien est remis : une bascule
+    /// ratée ne doit pas laisser un écran noir.
+    private func replaceCamera(position: AVCaptureDevice.Position, lens target: CameraLens) throws {
         guard let current = stateLock.withLock({ videoInput }) else {
             throw FrameSourceError.cameraUnavailable
         }
-        let target: AVCaptureDevice.Position = current.device.position == .front ? .back : .front
 
-        guard let device = AVCaptureDevice.default(
-            .builtInWideAngleCamera, for: .video, position: target
-        ) else {
+        // L'ultra grand-angle n'existe qu'à l'arrière.
+        let resolved: CameraLens = (position == .back && target == .ultraWide)
+            ? .ultraWide
+            : .wide
+        let type: AVCaptureDevice.DeviceType = resolved == .ultraWide
+            ? .builtInUltraWideCamera
+            : .builtInWideAngleCamera
+
+        guard let device = AVCaptureDevice.default(type, for: .video, position: position) else {
+            if resolved == .ultraWide {
+                throw FrameSourceError.configurationFailed("Ultra grand-angle indisponible")
+            }
             throw FrameSourceError.cameraUnavailable
         }
 
@@ -251,7 +318,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         do {
             newInput = try AVCaptureDeviceInput(device: device)
         } catch {
-            throw FrameSourceError.configurationFailed("rotation: \(error.localizedDescription)")
+            throw FrameSourceError.configurationFailed("optique : \(error.localizedDescription)")
         }
 
         session.beginConfiguration()
@@ -260,10 +327,11 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
             session.addInput(newInput)
             stateLock.withLock {
                 videoInput = newInput
-                frontCamera = target == .front
+                frontCamera = position == .front
+                lens = resolved
             }
         } else if session.canAddInput(current) {
-            // Retour arrière : mieux vaut l'ancienne caméra que pas de caméra.
+            // Retour arrière : mieux vaut l'ancienne optique que pas d'image.
             session.addInput(current)
         }
         session.commitConfiguration()
@@ -426,7 +494,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     ///
     /// Le micro est optionnel. Refusé, la vidéo part sans piste audio : mieux
     /// vaut une vidéo muette qu'un bouton qui ne fait rien.
-    public func startRecording(renderer: @escaping VideoRecording.Renderer) async throws -> URL {
+    public func startRecording(
+        aspect: CGFloat? = nil,
+        renderer: @escaping VideoRecording.Renderer
+    ) async throws -> URL {
         _ = await Self.requestMicrophone()
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
@@ -440,7 +511,9 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
                     }
                     let url = FileManager.default.temporaryDirectory
                         .appendingPathComponent("aura-\(UUID().uuidString).mov")
-                    let target = Self.videoSize(for: size)
+                    // Le cadrage choisi décide de la taille d'encodage : un
+                    // 1:1 écrit dans un buffer 4:3 serait étiré à la lecture.
+                    let target = Self.videoSize(for: FrameCrop.size(size, croppedTo: aspect))
                     let recording = try VideoRecording(
                         url: url,
                         width: Int(target.width),
@@ -458,16 +531,21 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     /// Ferme le fichier en cours et rend son URL.
+    ///
+    /// L'enregistreur est relu DANS la file de session, pas avant : un maintien
+    /// relâché très vite peut appeler cet arrêt alors que `startRecording` n'a
+    /// pas encore branché l'encodeur. Les deux passent par la même file, donc
+    /// l'ordre est garanti et l'arrêt voit forcément l'enregistrement créé.
     public func stopRecording() async throws -> URL {
-        let recording = stateLock.withLock { () -> VideoRecording? in
-            let current = self.recording
-            self.recording = nil
-            return current
-        }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        let recording: VideoRecording? = await withCheckedContinuation { cont in
             sessionQueue.async { [self] in
                 detachAudio()
-                cont.resume()
+                let current = stateLock.withLock { () -> VideoRecording? in
+                    let value = self.recording
+                    self.recording = nil
+                    return value
+                }
+                cont.resume(returning: current)
             }
         }
         guard let recording else {

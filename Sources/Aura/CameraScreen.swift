@@ -23,6 +23,14 @@ struct CameraScreen: View {
     @State private var compositionAids = true
     @State private var flash: FlashMode = .off
     @State private var isFrontCamera = false
+    @State private var settings = CaptureSettings()
+    @State private var lens: CameraLens = .wide
+    @State private var isUltraWideAvailable = false
+    @State private var countdown: Int?
+    @State private var countdownTask: Task<Void, Never>?
+    @State private var pressStart: Date?
+    @State private var longPressTask: Task<Void, Never>?
+    @State private var recordingFromPress = false
     @State private var isCapturing = false
     @State private var shutterPulse = false
     @State private var banner: Banner?
@@ -44,6 +52,7 @@ struct CameraScreen: View {
     private let pipeline: CoreImagePipeline
     private let store = PresetStore()
     private let customStore = CustomPresetStore()
+    private let settingsStore = CaptureSettingsStore()
 
     private struct Banner: Equatable {
         let text: String
@@ -69,18 +78,9 @@ struct CameraScreen: View {
     /// enregistrement oublié ne coûte ni la batterie ni le stockage.
     private static let maximumRecordingDuration: TimeInterval = 300
 
-    /// Ce que fait le déclencheur : une photo, ou une vidéo filtrée.
-    private enum CaptureMode: String, CaseIterable {
-        case photo
-        case video
-
-        var title: String {
-            switch self {
-            case .photo: "PHOTO"
-            case .video: "VIDÉO"
-            }
-        }
-    }
+    /// Ce que fait le déclencheur : une photo, ou une vidéo.
+    /// `CaptureMode` vit dans AuraCore depuis que la règle « appui court /
+    /// maintien » y est décidée : c'est la même valeur qui nourrit les tests.
 
     init() {
         let pipeline = CoreImagePipeline()
@@ -140,6 +140,12 @@ struct CameraScreen: View {
             persist()
         }
         .onChange(of: compositionAids) { _, _ in persist() }
+        .onChange(of: settings) { _, newValue in
+            // Le miroir et le cadrage sont lus à chaque frame : le changement
+            // est immédiat, y compris pendant un enregistrement.
+            applyMirror()
+            settingsStore.save(newValue)
+        }
         .sheet(item: $editorTarget) { target in
             AmbianceEditor(
                 snapshot: model.rawFrame,
@@ -153,10 +159,15 @@ struct CameraScreen: View {
 
     // MARK: - Aperçu
 
-    /// Rapport de forme réel du flux. Il sert à la fois à dimensionner la vue
-    /// et à recadrer la photo : une seule source de vérité pour les deux.
+    /// Rapport du cadre visible.
+    ///
+    /// Le cadrage choisi gagne sur le rapport natif du capteur : c'est lui qui
+    /// décide de la forme de l'aperçu, donc de ce qui sera écrit. Sans frame
+    /// (démarrage, simulateur), on retombe sur 4:3 portrait — la forme juste
+    /// pour un iPhone tenu à la verticale.
     private var previewAspect: CGFloat {
-        guard let frame = model.latestFrame, frame.height > 0 else { return 4.0 / 3.0 }
+        if let cropped = settings.ratio.cropAspect { return cropped }
+        guard let frame = model.latestFrame, frame.height > 0 else { return 3.0 / 4.0 }
         return CGFloat(frame.width) / CGFloat(frame.height)
     }
 
@@ -192,10 +203,19 @@ struct CameraScreen: View {
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
                     .glassEffect(.regular, in: .capsule)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 112)
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
+        }
+        .overlay {
+            if let countdown {
+                countdownView(countdown)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            bottomControls
+                .padding(.bottom, 12)
         }
         .overlay {
             if let focusRing {
@@ -220,6 +240,86 @@ struct CameraScreen: View {
             .position(ring.point)
             .transition(.scale(scale: 1.4).combined(with: .opacity))
             .allowsHitTesting(false)
+    }
+
+    // MARK: - Réglages flottants
+
+    /// Ce qui flotte en bas de l'aperçu : l'optique (arrière seulement) et la
+    /// barre de réglages circulaire.
+    ///
+    /// Sur l'aperçu et pas sous lui : ces réglages changent ce qu'on voit, ils
+    /// doivent rester dans le même regard que le cadrage.
+    private var bottomControls: some View {
+        VStack(spacing: 8) {
+            if showsLensSwitch {
+                lensSwitch
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            SettingsDock(
+                flash: $flash,
+                timer: $settings.timer,
+                ratio: $settings.ratio,
+                mirrorFront: $settings.mirrorFront,
+                compositionAids: $compositionAids,
+                isFlashAvailable: !isFrontCamera,
+                // Toujours actif : c'est une préférence qui ne s'applique
+                // qu'à l'aperçu avant, et la désactiver selon la caméra
+                // empêcherait de la régler avant de basculer.
+                isMirrorAvailable: true
+            )
+        }
+        .animation(.snappy(duration: 0.2), value: showsLensSwitch)
+    }
+
+    private var showsLensSwitch: Bool {
+        isUltraWideAvailable && !isFrontCamera
+    }
+
+    /// Le choix 0.5× / 1× : deux optiques réelles, pas un cran de zoom.
+    private var lensSwitch: some View {
+        HStack(spacing: 2) {
+            ForEach([CameraLens.ultraWide, CameraLens.wide], id: \.self) { candidate in
+                Button {
+                    Task { await select(candidate) }
+                } label: {
+                    Text(candidate.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background {
+                            if lens == candidate {
+                                Capsule().fill(.primary.opacity(0.18))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .disabled(isRecording)
+                .accessibilityLabel(
+                    candidate == .wide ? "Objectif 1×" : "Ultra grand-angle 0,5×"
+                )
+            }
+        }
+        .padding(3)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    /// Le décompte du retardateur, au centre du cadre.
+    private func countdownView(_ value: Int) -> some View {
+        ZStack {
+            Circle()
+                .fill(.black.opacity(0.32))
+            Circle()
+                .strokeBorder(AuraTheme.gold, lineWidth: 2)
+            Text("\(value)")
+                .font(.system(size: 32, weight: .light, design: .rounded))
+                .monospacedDigit()
+        }
+        .frame(width: 78, height: 78)
+        .glassEffect(.regular, in: .circle)
+        .transition(.scale(scale: 0.85).combined(with: .opacity))
+        .allowsHitTesting(false)
+        .accessibilityLabel("Photo dans \(value) secondes")
     }
 
     /// Pincement à deux doigts : zoom numérique, dans le flux.
@@ -334,25 +434,6 @@ struct CameraScreen: View {
                     .opacity(0.35)
                     .padding(.trailing, 4)
             }
-
-            Button {
-                withAnimation(.snappy(duration: 0.2)) {
-                    compositionAids.toggle()
-                }
-            } label: {
-                Image(systemName: "grid")
-                    .font(.system(size: 15, weight: .regular))
-                    .frame(width: 38, height: 38)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .opacity(compositionAids ? 1 : 0.4)
-            .accessibilityLabel(
-                compositionAids
-                    ? "Masquer la grille et le niveau"
-                    : "Afficher la grille et le niveau"
-            )
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
@@ -421,47 +502,114 @@ struct CameraScreen: View {
         .padding(.vertical, 10)
     }
 
+    /// Le déclencheur : un appui court prend une photo (ou bascule la vidéo),
+    /// un maintien ouvre un plan sans quitter le mode photo.
+    ///
+    /// Passe par un `DragGesture(minimumDistance: 0)` et non un `Button` : un
+    /// bouton ne dit ni quand le doigt se pose ni combien de temps il reste, or
+    /// c'est exactement ce qui sépare les deux gestes. La décision, elle, est
+    /// dans `ShutterGesture` — donc testable sans écran.
     private var shutterButton: some View {
-        Button {
-            switch mode {
-            case .photo:
-                capture()
-            case .video:
-                if isRecording {
-                    Task { await stopVideo() }
-                } else {
-                    startVideo()
-                }
-            }
-        } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(.primary.opacity(0.9), lineWidth: 2.5)
-                    .frame(width: 68, height: 68)
+        ZStack {
+            Circle()
+                .strokeBorder(.primary.opacity(0.9), lineWidth: 2.5)
+                .frame(width: 68, height: 68)
 
-                if mode == .video {
-                    // Le carré rouge est le signal universel du « ça tourne ».
-                    RoundedRectangle(cornerRadius: isRecording ? 5 : 27, style: .continuous)
-                        .fill(.red)
-                        .frame(
-                            width: isRecording ? 28 : 54,
-                            height: isRecording ? 28 : 54
-                        )
-                } else {
-                    Circle()
-                        .fill(.primary.opacity(isCapturing ? 0.4 : 0.92))
-                        .frame(width: 56, height: 56)
-                        .scaleEffect(shutterPulse ? 0.84 : 1)
-                }
+            if isRecording {
+                // Le carré rouge est le signal universel du « ça tourne »,
+                // quel que soit le mode depuis lequel le plan a été lancé.
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.red)
+                    .frame(width: 28, height: 28)
+            } else if mode == .video {
+                RoundedRectangle(cornerRadius: 27, style: .continuous)
+                    .fill(.red)
+                    .frame(width: 54, height: 54)
+            } else {
+                Circle()
+                    .fill(.primary.opacity(isCapturing ? 0.4 : 0.92))
+                    .frame(width: 56, height: 56)
+                    .scaleEffect(shutterPulse ? 0.84 : 1)
             }
-            .frame(width: 76, height: 76)
-            .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .frame(width: 76, height: 76)
+        .contentShape(.circle)
         .glassEffect(.regular.interactive(), in: .circle)
+        .gesture(shutterGesture)
         .disabled(isCapturing)
         .animation(.snappy(duration: 0.22), value: isRecording)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(accessibilityShutterLabel)
+        .accessibilityAction { shutterTap() }
+    }
+
+    private var shutterGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in beginPress() }
+            .onEnded { _ in endPress() }
+    }
+
+    /// Le doigt se pose : on arme le maintien.
+    private func beginPress() {
+        guard pressStart == nil else { return }
+        pressStart = Date()
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+
+        longPressTask?.cancel()
+        longPressTask = Task {
+            try? await Task.sleep(for: .seconds(ShutterGesture.longPressDuration))
+            guard !Task.isCancelled, pressStart != nil else { return }
+            guard ShutterGesture.shouldBeginRecording(
+                mode: mode,
+                isRecording: isRecording,
+                heldFor: ShutterGesture.longPressDuration
+            ) else { return }
+            // Maintien confirmé : le plan démarre sans changer de mode, pour
+            // que le relâchement rende la caméra à la photo.
+            recordingFromPress = true
+            beginRecording()
+        }
+    }
+
+    /// Le doigt se lève : la durée décide, et la règle est dans AuraCore.
+    private func endPress() {
+        guard let start = pressStart else { return }
+        pressStart = nil
+        longPressTask?.cancel()
+        longPressTask = nil
+        let held = Date().timeIntervalSince(start)
+
+        if recordingFromPress {
+            recordingFromPress = false
+            Task { await stopVideo() }
+            return
+        }
+
+        switch ShutterGesture.action(
+            mode: mode,
+            isRecording: isRecording,
+            recordingStartedByPress: false,
+            heldFor: held
+        ) {
+        case .photo: triggerPhoto()
+        case .startRecording: startVideo()
+        case .stopRecording: Task { await stopVideo() }
+        case .none: break
+        }
+    }
+
+    /// Le chemin VoiceOver, qui n'a pas de durée de maintien.
+    private func shutterTap() {
+        switch mode {
+        case .photo:
+            triggerPhoto()
+        case .video:
+            if isRecording {
+                Task { await stopVideo() }
+            } else {
+                startVideo()
+            }
+        }
     }
 
     private var accessibilityShutterLabel: String {
@@ -655,6 +803,50 @@ struct CameraScreen: View {
 
     // MARK: - Photo
 
+    /// Photo, avec le retardateur s'il est armé.
+    ///
+    /// Un second appui pendant le décompte l'annule : un retardateur qu'on ne
+    /// peut pas rattraper est un piège, pas une aide.
+    private func triggerPhoto() {
+        guard countdown == nil else {
+            cancelCountdown()
+            return
+        }
+        guard settings.timer.isEnabled else {
+            capture()
+            return
+        }
+        startCountdown(settings.timer.seconds)
+    }
+
+    private func startCountdown(_ seconds: Int) {
+        countdownTask?.cancel()
+        withAnimation(.snappy(duration: 0.18)) { countdown = seconds }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        countdownTask = Task {
+            var remaining = seconds
+            while remaining > 1 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                remaining -= 1
+                withAnimation(.snappy(duration: 0.18)) { countdown = remaining }
+                // Un tic par seconde : le décompte s'entend sans regarder.
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.15)) { countdown = nil }
+            capture()
+        }
+    }
+
+    private func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        withAnimation(.easeOut(duration: 0.15)) { countdown = nil }
+    }
+
     private func capture() {
         guard !isCapturing else { return }
         isCapturing = true
@@ -694,18 +886,27 @@ struct CameraScreen: View {
 
     private func startVideo() {
         guard !isRecording else { return }
+        recordingFromPress = false
+        beginRecording()
+    }
+
+    private func beginRecording() {
+        guard !isRecording else { return }
         isRecording = true
         pulseShutter()
 
         let pipeline = self.pipeline
         let camera = self.camera
+        // Le cadrage est le même que celui de l'aperçu : le fichier vidéo est
+        // donc encodé à la bonne forme, et non étiré à la lecture.
+        let aspect = settings.ratio.cropAspect
 
         Task {
             do {
                 // Le rendu passe par le même preset que l'aperçu et la photo :
                 // une seule chaîne, donc un seul rendu à maintenir.
-                _ = try await camera.startRecording { source, destination in
-                    pipeline.render(source, croppedTo: nil, into: destination)
+                _ = try await camera.startRecording(aspect: aspect) { source, destination in
+                    pipeline.render(source, croppedTo: aspect, into: destination)
                     return true
                 }
                 recordingStart = Date()
@@ -713,6 +914,7 @@ struct CameraScreen: View {
                 startElapsedClock()
             } catch {
                 isRecording = false
+                recordingFromPress = false
                 show(Banner(text: message(for: error), isError: true))
             }
         }
@@ -721,6 +923,7 @@ struct CameraScreen: View {
     private func stopVideo() async {
         guard isRecording else { return }
         isRecording = false
+        recordingFromPress = false
         elapsedTask?.cancel()
         elapsedTask = nil
         recordingStart = nil
@@ -762,6 +965,10 @@ struct CameraScreen: View {
         do {
             try await camera.switchCamera()
             isFrontCamera = camera.isUsingFrontCamera
+            // Une bascule ramène toujours sur le grand-angle : le 0.5× n'existe
+            // qu'à l'arrière, et l'afficheur doit dire la vérité.
+            lens = camera.currentLens
+            applyMirror()
             // Le zoom appartient à l'appareil : après une bascule, on repart
             // de 1, sinon l'indicateur mentirait sur ce que le capteur fait.
             resetZoom()
@@ -774,6 +981,24 @@ struct CameraScreen: View {
         } catch {
             show(Banner(text: message(for: error), isError: true))
         }
+    }
+
+    /// Bascule d'optique arrière (0.5× ↔ 1×).
+    private func select(_ next: CameraLens) async {
+        guard next != lens else { return }
+        do {
+            try await camera.setLens(next)
+            lens = camera.currentLens
+            resetZoom()
+        } catch {
+            show(Banner(text: message(for: error), isError: true))
+        }
+    }
+
+    /// Le miroir ne s'applique qu'à l'aperçu avant : retourner l'image de la
+    /// caméra arrière inverserait le monde, ce qu'aucun photographe n'attend.
+    private func applyMirror() {
+        pipeline.mirrored = isFrontCamera && settings.mirrorFront
     }
 
     private func message(for error: Error) -> String {
@@ -824,6 +1049,9 @@ struct CameraScreen: View {
             group = .mine
         }
         compositionAids = saved.compositionAids
+        settings = settingsStore.load()
+        isUltraWideAvailable = camera.isUltraWideAvailable
+        applyMirror()
 
         model.start()
         level.start()

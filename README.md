@@ -23,6 +23,14 @@ on découvre.
 - **Photos** JPEG 12 MP, recadrées sur le ratio exact de l'aperçu.
 - **Vidéos** H.264 avec le même filtre, son du micro quand il est autorisé,
   plafonnées à 5 minutes.
+- **Réglages en bas**, dans une barre de pastilles de verre : flash,
+  retardateur (3 s / 10 s), cadrage (4:3, 1:1, 4:5, 16:9), miroir de l'aperçu
+  avant, grille et niveau. Chaque appui avance d'un cran, la valeur se lit sous
+  la pastille, et tout est retenu d'un lancement à l'autre.
+- **Optiques** : bascule 0.5× / 1× sur l'arrière (deux capteurs réels, pas un
+  cran de zoom).
+- **Déclencheur à deux gestes** : appui court pour une photo, maintien pour
+  ouvrir un plan vidéo sans quitter le mode photo.
 - **Ambiances** : quatre réglages maison (Brume, Braise, Aube, Nuit), quatorze
   presets inspirés de pellicules réelles, et les ambiances qu'on crée soi-même.
 - **Éditeur d'ambiance** : dix curseurs sur un arrêt sur image, sauvegarde
@@ -76,6 +84,11 @@ connaît pas AVFoundation.
   dernière frame brute gardée pour l'éditeur.
 - **`CustomPresetStore`** — JSON dans `UserDefaults`, borné et tolérant au
   contenu corrompu.
+- **`CaptureSettings`** — cadrage, retardateur et miroir, plus leur mémoire.
+  Les décisions du déclencheur (`ShutterGesture`) vivent au même endroit, en
+  fonctions pures : le seuil entre appui court et maintien se teste sans écran.
+- **`SettingsDock`** — la barre de pastilles du bas, seule partie de l'UI qui
+  touche à ces réglages.
 
 ### Décisions qui ont coûté cher
 
@@ -127,12 +140,13 @@ La CI et le simulateur n'ont pas de caméra. Restent à confirmer sur l'iPhone 1
 - le sens de la mise au point au toucher (toucher en bas à gauche doit rendre
   net en bas à gauche) ;
 - le ressenti du zoom au pincement ;
+- la lisibilité de la barre de pastilles sur une image claire (verre sur ciel) ;
+- le maintien du déclencheur : seuil de 0,4 s, et arrêt franc au relâchement ;
+- la bascule 0.5× : champ réellement plus large, pas un recadrage ;
+- le miroir avant : ce qu'on voit dans l'aperçu est bien ce qui est écrit ;
 - l'icône sur l'écran d'accueil (le haut très sombre du logo peut se fondre
   dans le noir OLED).
 
 ## Suite
 
-- Ultra grand-angle 0.5× (bascule d'optique).
-- Appui long sur le déclencheur pour filmer.
-- Réglage « miroir de l'aperçu avant ».
 - TestFlight (99 $/an) quand l'app mérite d'être distribuée.

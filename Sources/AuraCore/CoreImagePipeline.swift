@@ -35,6 +35,7 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
     private var context: CIContext { Self.sharedContext }
     private let lock = NSLock()
     private var _preset: AmbiancePreset
+    private var _mirrored = false
 
     /// Plafond du grand côté de l'aperçu, en pixels.
     ///
@@ -55,8 +56,19 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
         set { lock.withLock { _preset = newValue.clamped() } }
     }
 
+    /// Miroir horizontal du rendu.
+    ///
+    /// Un booléen dans le pipeline, pas un paramètre de chaque appel : l'app a
+    /// UN rendu pour l'aperçu, la photo et la vidéo, et l'utilisateur attend
+    /// que les trois montrent la même image. Basculer ici garantit qu'ils ne
+    /// peuvent pas diverger.
+    public var mirrored: Bool {
+        get { lock.withLock { _mirrored } }
+        set { lock.withLock { _mirrored = newValue } }
+    }
+
     public func render(_ frame: Frame) async throws -> Frame {
-        let image = previewSized(CIImage(cvPixelBuffer: frame.pixelBuffer))
+        let image = oriented(previewSized(CIImage(cvPixelBuffer: frame.pixelBuffer)))
         let preset = self.preset
 
         // Preset neutre : on évite tout travail GPU et toute dérive de couleur.
@@ -97,7 +109,7 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
     /// pendant qu'on pousse les curseurs, il ne relance pas la boucle vidéo.
     /// C'est le même `CIContext`, donc le même rendu que l'aperçu live.
     public func image(from frame: Frame) -> CGImage? {
-        let image = previewSized(CIImage(cvPixelBuffer: frame.pixelBuffer))
+        let image = oriented(previewSized(CIImage(cvPixelBuffer: frame.pixelBuffer)))
         let preset = self.preset
         let output = preset.isIdentity ? image : apply(preset, to: image)
         return context.createCGImage(output, from: image.extent)
@@ -164,8 +176,23 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
         if let aspect {
             source = source.cropped(aspect: aspect)
         }
+        source = oriented(source)
         // Preset neutre : on évite tout travail GPU et toute dérive de couleur.
         return preset.isIdentity ? source : apply(preset, to: source)
+    }
+
+    /// Retourne l'image horizontalement, dans sa propre étendue.
+    ///
+    /// L'étendue est conservée à l'identique : un miroir qui décalerait
+    /// l'image d'un pixel ferait déborder le buffer de l'encodeur et
+    /// sortirait un bord noir.
+    private func oriented(_ image: CIImage) -> CIImage {
+        guard mirrored else { return image }
+        let extent = image.extent
+        guard extent.width >= 1, extent.height >= 1 else { return image }
+        let flip = CGAffineTransform(scaleX: -1, y: 1)
+            .concatenating(CGAffineTransform(translationX: extent.width, y: 0))
+        return image.transformed(by: flip).cropped(to: extent)
     }
 
     // MARK: - Chaîne de filtres
