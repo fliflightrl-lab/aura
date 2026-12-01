@@ -19,6 +19,11 @@ targets:
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Numéro de build : la CI l'écrase avec le numéro de run. Sans lui,
+        # deux builds successifs portent la même version, iOS les traite comme
+        # le même binaire, et rien ne dit laquelle des deux est installée.
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.1"
         # iPhone uniquement. L'app est en portrait, pensée pour un capteur de
         # téléphone ; laisser l'iPad dans la cible imposerait de supporter
         # toutes les orientations (et le multitâche) pour un écran qu'on ne
@@ -32,6 +37,8 @@ targets:
       path: Sources/Aura/Info.plist
       properties:
         CFBundleDisplayName: Aura
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         NSCameraUsageDescription: "Aura utilise l'appareil photo pour capturer vos photos."
         NSPhotoLibraryAddUsageDescription: "Aura enregistre vos photos dans votre photothèque."

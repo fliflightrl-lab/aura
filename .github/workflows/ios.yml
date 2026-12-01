@@ -44,6 +44,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build 2>&1 | tee build.log
 
       - name: Run unit tests
@@ -54,7 +55,8 @@ jobs:
             -scheme Aura \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log
+            CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} 2>&1 | tee test.log
 
       - name: Build Release (device, unsigned)
         run: |
@@ -69,6 +71,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build 2>&1 | tee release.log
 
       - name: Package unsigned IPA
@@ -83,6 +86,10 @@ jobs:
           echo "--- contenu ---"
           ls -lh Aura.ipa
           unzip -l Aura.ipa | grep -E "Aura.app/$|Info.plist|AuraCore" | head -5
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "$APP/Info.plist" | sed 's/^/version: /'
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" \
+            "$APP/Info.plist" | sed 's/^/build:   /'
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
