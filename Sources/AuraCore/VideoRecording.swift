@@ -34,6 +34,14 @@ public final class VideoRecording: @unchecked Sendable {
     private let lock = NSLock()
     /// Instant de la première frame. Invalide tant qu'aucune frame n'est passée.
     private var sessionStart: CMTime = .invalid
+    /// Frames réellement écrites dans le fichier.
+    ///
+    /// Une frame refusée par le renderer, ou que l'adaptateur rejette, ne
+    /// compte pas : c'est ce compteur — pas `sessionStart` — qui décide si le
+    /// fichier vaut la peine d'exister. Sans lui, un enregistrement où tout a
+    /// été refusé rendait un fichier sans piste, qu'AVFoundation refusait
+    /// ensuite d'ouvrir.
+    private var appendedFrames = 0
 
     public init(
         url: URL,
@@ -138,7 +146,8 @@ public final class VideoRecording: @unchecked Sendable {
         else { return }
 
         guard renderer(buffer, destination) else { return }
-        adaptor.append(destination, withPresentationTime: time)
+        guard adaptor.append(destination, withPresentationTime: time) else { return }
+        lock.withLock { appendedFrames += 1 }
     }
 
     /// Ajoute un paquet audio tel quel.
@@ -161,8 +170,10 @@ public final class VideoRecording: @unchecked Sendable {
     /// Lève si rien n'a pu être enregistré : un fichier de zéro octet dans la
     /// pellicule serait pire qu'un message d'erreur.
     public func finish() async throws -> URL {
-        guard lock.withLock({ sessionStart.isValid }) else {
-            writer.cancelWriting()
+        guard lock.withLock({ appendedFrames > 0 }) else {
+            // Rien n'a été écrit : on efface le fichier vide plutôt que de
+            // rendre une URL que la photothèque refuserait.
+            cancel()
             throw FrameSourceError.captureFailed("aucune image capturée")
         }
         guard writer.status == .writing else {

@@ -131,9 +131,9 @@ struct VideoRecordingTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         // Un renderer qui refuse toutes les frames ne doit pas produire de
-        // fichier « valide » : rien n'a été écrit. Selon le toolchain, clore un
-        // writer sans échantillon échoue ou rend un fichier sans piste — les
-        // deux sont acceptables, écrire une frame ne l'est pas.
+        // fichier : rien n'a été écrit. Le fichier vide doit même disparaître,
+        // sinon la photothèque recevrait une vidéo qu'elle ne saurait pas
+        // ouvrir.
         let recording = try VideoRecording(
             url: url, width: 160, height: 120, audioSettings: nil
         ) { _, _ in false }
@@ -144,11 +144,10 @@ struct VideoRecordingTests {
             recording.appendVideo(source, at: CMTime(value: CMTimeValue(frame), timescale: 30))
         }
 
-        if let output = try? await recording.finish() {
-            let asset = AVURLAsset(url: output)
-            let tracks = try await asset.loadTracks(withMediaType: .video)
-            #expect(tracks.isEmpty)
+        await #expect(throws: FrameSourceError.self) {
+            _ = try await recording.finish()
         }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
     // MARK: - Géométrie
