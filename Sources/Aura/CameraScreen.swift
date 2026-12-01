@@ -35,6 +35,11 @@ struct CameraScreen: View {
     @State private var customPresets: [AmbiancePreset] = []
     @State private var editorTarget: EditorTarget?
     @State private var focusRing: FocusRing?
+    @State private var zoom: CGFloat = 1
+    @State private var zoomBase: CGFloat = 1
+    @State private var magnifying = false
+    @State private var showZoomHUD = false
+    @State private var zoomTask: Task<Void, Never>?
 
     private let pipeline: CoreImagePipeline
     private let store = PresetStore()
@@ -57,6 +62,12 @@ struct CameraScreen: View {
         let id = UUID()
         let point: CGPoint
     }
+
+    /// Durée maximale d'un plan, en secondes.
+    ///
+    /// Cinq minutes : assez pour une scène, assez court pour qu'un
+    /// enregistrement oublié ne coûte ni la batterie ni le stockage.
+    private static let maximumRecordingDuration: TimeInterval = 300
 
     /// Ce que fait le déclencheur : une photo, ou une vidéo filtrée.
     private enum CaptureMode: String, CaseIterable {
@@ -170,6 +181,20 @@ struct CameraScreen: View {
                     .onTapGesture(coordinateSpace: .local) { location in
                         focus(at: location, in: geometry.size)
                     }
+                    .simultaneousGesture(magnification)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if showZoomHUD {
+                Text(Zoom.label(zoom))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, 10)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
         .overlay {
@@ -195,6 +220,51 @@ struct CameraScreen: View {
             .position(ring.point)
             .transition(.scale(scale: 1.4).combined(with: .opacity))
             .allowsHitTesting(false)
+    }
+
+    /// Pincement à deux doigts : zoom numérique, dans le flux.
+    ///
+    /// Le facteur de départ est mémorisé au premier changement, sinon chaque
+    /// mise à jour repartirait de la valeur courante et le zoom s'emballerait.
+    private var magnification: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                if !magnifying {
+                    magnifying = true
+                    zoomBase = zoom
+                }
+                applyZoom(zoomBase * value.magnification)
+            }
+            .onEnded { _ in
+                magnifying = false
+                zoomBase = zoom
+                scheduleZoomHUDHide()
+            }
+    }
+
+    private func applyZoom(_ raw: CGFloat) {
+        let next = Zoom.clamped(raw, maxAvailable: camera.maximumZoomFactor)
+        guard next != zoom else { return }
+        zoom = next
+        camera.setZoom(next)
+        withAnimation(.easeOut(duration: 0.12)) { showZoomHUD = true }
+        scheduleZoomHUDHide()
+    }
+
+    private func resetZoom() {
+        zoom = 1
+        zoomBase = 1
+        camera.setZoom(1)
+        showZoomHUD = false
+    }
+
+    private func scheduleZoomHUDHide() {
+        zoomTask?.cancel()
+        zoomTask = Task {
+            try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.25)) { showZoomHUD = false }
+        }
     }
 
     /// Met au point là où on a touché.
@@ -674,6 +744,13 @@ struct CameraScreen: View {
                 if let recordingStart {
                     elapsed = Date().timeIntervalSince(recordingStart)
                 }
+                // Un enregistrement oublié remplirait le stockage et viderait
+                // la batterie sans que personne ne s'en aperçoive.
+                if elapsed >= Self.maximumRecordingDuration {
+                    await stopVideo()
+                    show(Banner(text: "Vidéo enregistrée · 5 min maximum", isError: false))
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
@@ -685,6 +762,9 @@ struct CameraScreen: View {
         do {
             try await camera.switchCamera()
             isFrontCamera = camera.isUsingFrontCamera
+            // Le zoom appartient à l'appareil : après une bascule, on repart
+            // de 1, sinon l'indicateur mentirait sur ce que le capteur fait.
+            resetZoom()
             if isFrontCamera, flash != .off {
                 // La caméra avant n'a pas de flash : garder l'intention
                 // affichée allumée serait un mensonge.

@@ -309,6 +309,35 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         }
     }
 
+    // MARK: - Zoom
+
+    /// Facteur de zoom appliqué par le capteur.
+    ///
+    /// Le zoom est numérique : il se fait dans le flux, donc l'aperçu, la photo
+    /// et la vidéo voient exactement la même image. Rien à recadrer après coup.
+    public func setZoom(_ factor: CGFloat) {
+        sessionQueue.async { [self] in
+            guard let device = stateLock.withLock({ videoInput?.device }),
+                  (try? device.lockForConfiguration()) != nil
+            else { return }
+            defer { device.unlockForConfiguration() }
+
+            // `videoMaxZoomFactor` dépend du format actif : on le lit à chaque
+            // fois plutôt que de le mémoriser, il change si le format change.
+            let target = Zoom.clamped(factor, maxAvailable: device.activeFormat.videoMaxZoomFactor)
+            guard device.videoZoomFactor != target else { return }
+            // Affectation directe : elle interrompt un éventuel ramp en cours,
+            // ce qui est exactement le comportement voulu quand le doigt suit.
+            device.videoZoomFactor = target
+        }
+    }
+
+    /// Facteur maximal que cet appareil accepte réellement, plafonné par `Zoom`.
+    public var maximumZoomFactor: CGFloat {
+        guard let device = stateLock.withLock({ videoInput?.device }) else { return 1 }
+        return Zoom.clamped(.greatestFiniteMagnitude, maxAvailable: device.activeFormat.videoMaxZoomFactor)
+    }
+
     // MARK: - Capture
 
     /// Capture une photo pleine résolution et rend ses pixels prêts à filtrer.
