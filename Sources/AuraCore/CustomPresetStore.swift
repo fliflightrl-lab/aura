@@ -6,7 +6,10 @@ import Foundation
 /// incapable de bloquer le démarrage — un JSON corrompu rend une liste vide au
 /// lieu de planter. Un preset enregistré est un `AmbiancePreset` complet, donc
 /// il traverse le même chemin de rendu que ceux livrés avec l'app.
-public struct CustomPresetStore: Sendable {
+///
+/// Pas `Sendable` volontairement, comme `PresetStore` : `UserDefaults` ne l'est
+/// pas, et le magasin s'utilise depuis l'acteur principal, au rythme des gestes.
+public struct CustomPresetStore {
     /// Plafond volontaire : au-delà, la bande de presets devient une
     /// bibliothèque qu'on fait défiler, et le geste « une ambiance, une image »
     /// se perd. Vingt tient sur deux écrans de bande.
