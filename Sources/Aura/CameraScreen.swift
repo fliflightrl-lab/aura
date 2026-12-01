@@ -32,13 +32,23 @@ struct CameraScreen: View {
     @State private var recordingStart: Date?
     @State private var elapsed: TimeInterval = 0
     @State private var elapsedTask: Task<Void, Never>?
+    @State private var customPresets: [AmbiancePreset] = []
+    @State private var editorTarget: EditorTarget?
 
     private let pipeline: CoreImagePipeline
     private let store = PresetStore()
+    private let customStore = CustomPresetStore()
 
     private struct Banner: Equatable {
         let text: String
         let isError: Bool
+    }
+
+    /// Ce que l'éditeur d'ambiance a besoin de savoir en s'ouvrant.
+    private struct EditorTarget: Identifiable {
+        let id = UUID()
+        let seed: AmbiancePreset
+        let existing: Bool
     }
 
     /// Ce que fait le déclencheur : une photo, ou une vidéo filtrée.
@@ -112,6 +122,15 @@ struct CameraScreen: View {
             persist()
         }
         .onChange(of: compositionAids) { _, _ in persist() }
+        .sheet(item: $editorTarget) { target in
+            AmbianceEditor(
+                snapshot: model.rawFrame,
+                seed: target.seed,
+                existing: target.existing,
+                onSave: { saveCustom($0) },
+                onDelete: deleteAction(for: target)
+            )
+        }
     }
 
     // MARK: - Aperçu
@@ -389,8 +408,25 @@ struct CameraScreen: View {
 
     private var header: some View {
         VStack(spacing: 3) {
-            Text(selected.name)
-                .font(.system(size: 18, weight: .regular, design: .serif))
+            HStack(spacing: 7) {
+                Text(selected.name)
+                    .font(.system(size: 18, weight: .regular, design: .serif))
+
+                // Modifier une ambiance maison se fait là où on lit son nom.
+                if let custom = selectedCustom {
+                    Button {
+                        editorTarget = EditorTarget(seed: custom, existing: true)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 26, height: 26)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(0.5)
+                    .accessibilityLabel("Modifier l'ambiance \(custom.name)")
+                }
+            }
 
             Text(selected.stock.uppercased())
                 .font(.system(size: 10, weight: .medium))
@@ -409,7 +445,7 @@ struct CameraScreen: View {
 
     private var groupSwitch: some View {
         HStack(spacing: 3) {
-            ForEach(PresetGroup.allCases) { candidate in
+            ForEach(visibleGroups) { candidate in
                 Button {
                     withAnimation(.snappy(duration: 0.18)) {
                         group = candidate
@@ -433,10 +469,27 @@ struct CameraScreen: View {
         .background(Capsule().fill(.primary.opacity(0.05)))
     }
 
+    /// « Mes ambiances » n'apparaît qu'une fois la première créée : un onglet
+    /// vide au premier lancement n'apprend rien à personne.
+    private var visibleGroups: [PresetGroup] {
+        customPresets.isEmpty ? [.ambiances, .films] : PresetGroup.allCases
+    }
+
+    private var visiblePresets: [FilmPreset] {
+        group == .mine
+            ? customPresets.map(PresetLibrary.entry(for:))
+            : PresetLibrary.presets(in: group)
+    }
+
+    /// L'ambiance maison sélectionnée, s'il y en a une.
+    private var selectedCustom: AmbiancePreset? {
+        customPresets.first { $0.id == selected.id }
+    }
+
     private var presetStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
-                ForEach(PresetLibrary.presets(in: group)) { entry in
+                ForEach(visiblePresets) { entry in
                     Button {
                         selected = entry
                     } label: {
@@ -453,6 +506,24 @@ struct CameraScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                // La création vit au bout de la bande : on part de ce qu'on
+                // regarde, pas d'un formulaire vierge.
+                Button {
+                    editorTarget = EditorTarget(seed: selected.preset, existing: false)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Créer")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(.primary.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Créer une ambiance à partir de \(selected.name)")
             }
             .padding(.horizontal, 16)
         }
@@ -601,6 +672,8 @@ struct CameraScreen: View {
     // MARK: - Mémoire
 
     private func restore() async {
+        customPresets = customStore.load()
+
         let saved = store.load(
             fallback: .init(presetID: PresetLibrary.initial.id, compositionAids: true)
         )
@@ -610,6 +683,11 @@ struct CameraScreen: View {
             group = PresetGroup.allCases.first {
                 PresetLibrary.presets(in: $0).contains { $0.id == match.id }
             } ?? .ambiances
+        } else if let custom = customPresets.first(where: { $0.id == saved.presetID }) {
+            // Une ambiance maison survit au relancement comme les autres.
+            selected = PresetLibrary.entry(for: custom)
+            pipeline.preset = custom
+            group = .mine
         }
         compositionAids = saved.compositionAids
 
@@ -619,6 +697,34 @@ struct CameraScreen: View {
 
     private func persist() {
         store.save(.init(presetID: selected.id, compositionAids: compositionAids))
+    }
+
+    // MARK: - Ambiances maison
+
+    /// La suppression n'est offerte que sur une ambiance déjà enregistrée.
+    private func deleteAction(for target: EditorTarget) -> (() -> Void)? {
+        guard target.existing else { return nil }
+        return { deleteCustom(id: target.seed.id) }
+    }
+
+    private func saveCustom(_ preset: AmbiancePreset) {
+        customPresets = customStore.save(preset)
+        group = .mine
+        // Passer par `selected` plutôt que d'écrire le pipeline : c'est le même
+        // chemin que pour les presets livrés, donc le même rendu et la même
+        // persistance.
+        selected = PresetLibrary.entry(for: preset)
+        show(Banner(text: "Ambiance enregistrée", isError: false))
+    }
+
+    private func deleteCustom(id: String) {
+        customPresets = customStore.delete(id: id)
+        if selected.id == id {
+            selected = PresetLibrary.initial
+        }
+        if customPresets.isEmpty {
+            group = .ambiances
+        }
     }
 
     // MARK: - Erreur

@@ -17,6 +17,11 @@ import Observation
 @Observable
 public final class PreviewModel {
     public private(set) var latestFrame: Frame?
+    /// Dernière frame telle que la caméra l'a livrée, avant tout filtre.
+    ///
+    /// L'éditeur d'ambiance en fait un arrêt sur image : partir de l'image
+    /// déjà filtrée appliquerait le preset deux fois.
+    public private(set) var rawFrame: Frame?
     public private(set) var state: State = .idle
     public private(set) var framesRendered = 0
     /// Coût moyen du rendu d'une frame, en millisecondes.
@@ -56,6 +61,7 @@ public final class PreviewModel {
                     if Task.isCancelled { break }
                     // Une frame en retard est abandonnée par le flux
                     // (bufferingNewest(1)) : on ne rend jamais du passé.
+                    self?.rawFrame = frame
                     let start = DispatchTime.now().uptimeNanoseconds
                     let rendered = try await pipeline.render(frame)
                     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000

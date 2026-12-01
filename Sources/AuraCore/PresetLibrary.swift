@@ -23,12 +23,15 @@ public struct FilmPreset: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Les deux familles de la bibliothèque.
+/// Les familles de la bibliothèque.
 public enum PresetGroup: String, CaseIterable, Identifiable, Sendable {
     /// Ambiances inventées, non rattachées à une pellicule.
     case ambiances
     /// Rendus rattachés à une pellicule ou un boîtier réel.
     case films
+    /// Ambiances créées par l'utilisateur. Vide au premier lancement : l'onglet
+    /// n'apparaît qu'une fois la première créée.
+    case mine
 
     public var id: String { rawValue }
 
@@ -36,6 +39,7 @@ public enum PresetGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .ambiances: "Ambiances"
         case .films: "Pellicules"
+        case .mine: "Mes ambiances"
         }
     }
 }
@@ -265,10 +269,23 @@ public enum PresetLibrary {
         switch group {
         case .ambiances: ambiances
         case .films: films
+        case .mine: []
         }
     }
 
     public static var all: [FilmPreset] { ambiances + films }
+
+    /// Habillage d'une ambiance créée par l'utilisateur.
+    ///
+    /// Même type que les entrées livrées : la bande de presets, l'en-tête et
+    /// le rendu n'ont donc aucune branche spéciale pour les ambiances maison.
+    public static func entry(for custom: AmbiancePreset) -> FilmPreset {
+        FilmPreset(
+            preset: custom,
+            stock: "Personnalisée",
+            note: "Votre ambiance, réglée à la main."
+        )
+    }
 
     /// Le preset sélectionné au lancement : l'image brute, pour juger la caméra.
     public static let initial = ambiances[0]

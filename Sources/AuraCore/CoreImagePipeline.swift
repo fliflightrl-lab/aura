@@ -91,6 +91,18 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
             .cropped(to: CGRect(origin: .zero, size: size))
     }
 
+    /// Rend une image figée, pour l'éditeur d'ambiance.
+    ///
+    /// Une seule frame, une seule fois : l'éditeur montre un arrêt sur image
+    /// pendant qu'on pousse les curseurs, il ne relance pas la boucle vidéo.
+    /// C'est le même `CIContext`, donc le même rendu que l'aperçu live.
+    public func image(from frame: Frame) -> CGImage? {
+        let image = previewSized(CIImage(cvPixelBuffer: frame.pixelBuffer))
+        let preset = self.preset
+        let output = preset.isIdentity ? image : apply(preset, to: image)
+        return context.createCGImage(output, from: image.extent)
+    }
+
     /// Rend dans un buffer fourni par l'appelant.
     ///
     /// Utilisé par l'enregistrement vidéo : l'encodeur impose ses dimensions,
