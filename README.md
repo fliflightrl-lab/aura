@@ -12,7 +12,7 @@ on découvre.
 
 | | |
 |---|---|
-| Build + tests | verts (CI GitHub Actions, 78 tests / 7 suites) |
+| Build + tests | verts (CI GitHub Actions, 98 tests / 10 suites) |
 | IPA signée | non — IPA non signée produite en CI, signée à la main avec Sideloadly |
 | Testée sur appareil | **non** — voir « Ce qui ne se vérifie qu'ici » |
 
@@ -61,7 +61,7 @@ Sources/
   Aura/          app SwiftUI : écran caméra, éditeur, thème, overlay, saver
   AuraCore/      logique testable : capture, pipeline, presets, stockage
 Tests/
-  AuraCoreTests/ 78 tests, sans caméra
+  AuraCoreTests/ 98 tests, sans caméra
 ```
 
 Deux targets, et une règle : **`AuraCore` ne connaît pas SwiftUI**, `Aura` ne
