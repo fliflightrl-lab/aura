@@ -2,11 +2,12 @@ import SwiftUI
 
 /// Aides à la composition : grille des tiers et niveau à bulle.
 ///
-/// Tout est désactivable d'un seul bouton, comme dans la DA : le but de l'app
-/// est de photographier, pas d'afficher des instruments. Quand c'est éteint,
-/// il ne reste rien à l'écran.
+/// Grille et niveau sont deux réglages distincts : un photographe peut vouloir
+/// le niveau sans la grille, ou l'inverse. Quand les deux sont éteints, il ne
+/// reste rien à l'écran.
 struct CompositionOverlay: View {
-    let isEnabled: Bool
+    let showsGrid: Bool
+    let showsLevel: Bool
     let roll: Double
     let isLevelValid: Bool
 
@@ -16,11 +17,11 @@ struct CompositionOverlay: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                if isEnabled {
+                if showsGrid {
                     grid(in: geometry.size)
-                    if isLevelValid {
-                        levelLine(in: geometry.size)
-                    }
+                }
+                if showsLevel && isLevelValid {
+                    levelLine(in: geometry.size)
                 }
             }
         }

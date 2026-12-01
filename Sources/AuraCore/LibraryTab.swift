@@ -1,13 +1,14 @@
 import Foundation
 
-/// Les deux onglets du sélecteur : ambiances et pellicules.
+/// Les onglets du sélecteur : ambiances, pellicules, et les émulations
+/// mood.camera.
 ///
-/// « Mes ambiances » n'est pas un troisième onglet : c'est une section de
-/// l'onglet Ambiances, qui n'apparaît qu'une fois la première créée. Deux
-/// onglets, comme demandé, et rien d'enfoui.
+/// « Mes ambiances » n'est pas un onglet : c'est une section de l'onglet
+/// Ambiances, qui n'apparaît qu'une fois la première créée.
 public enum LibraryTab: String, CaseIterable, Identifiable, Sendable {
     case ambiances
     case films
+    case mood
 
     public var id: String { rawValue }
 
@@ -15,6 +16,7 @@ public enum LibraryTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .ambiances: "Ambiances"
         case .films: "Pellicules"
+        case .mood: "mood.camera"
         }
     }
 
@@ -22,10 +24,12 @@ public enum LibraryTab: String, CaseIterable, Identifiable, Sendable {
     /// inconnu (preset retiré) ne doit pas faire tomber le sélecteur.
     public static func containing(
         presetID: String,
-        in library: [PresetGroup: [FilmPreset]]
+        films: [FilmPreset],
+        mood: [FilmPreset]
     ) -> LibraryTab {
-        let inFilms = library[.films]?.contains { $0.id == presetID } ?? false
-        return inFilms ? .films : .ambiances
+        if mood.contains(where: { $0.id == presetID }) { return .mood }
+        if films.contains(where: { $0.id == presetID }) { return .films }
+        return .ambiances
     }
 }
 
@@ -43,6 +47,7 @@ public enum LibraryLayout {
     /// - Ambiances : les ambiances maison, puis « Mes ambiances » si elles
     ///   existent.
     /// - Pellicules : les pellicules, rien d'autre.
+    /// - mood.camera : les émulations mood.camera.
     ///
     /// Une section vide n'est jamais rendue : un titre sans contenu n'apprend
     /// rien à personne.
@@ -50,7 +55,8 @@ public enum LibraryLayout {
         for tab: LibraryTab,
         ambiances: [FilmPreset],
         films: [FilmPreset],
-        mine: [FilmPreset]
+        mine: [FilmPreset],
+        mood: [FilmPreset]
     ) -> [LibrarySection] {
         switch tab {
         case .ambiances:
@@ -66,6 +72,10 @@ public enum LibraryLayout {
             return films.isEmpty
                 ? []
                 : [LibrarySection(id: "films", title: nil, presets: films)]
+        case .mood:
+            return mood.isEmpty
+                ? []
+                : [LibrarySection(id: "mood", title: nil, presets: mood)]
         }
     }
 

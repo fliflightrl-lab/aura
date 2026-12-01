@@ -100,15 +100,23 @@ public struct CaptureSettings: Equatable, Sendable {
     /// Miroir de l'aperçu avant : ce que le sujet voit dans le miroir est ce
     /// qui est écrit, au lieu d'une image retournée à la découverte.
     public var mirrorFront: Bool
+    /// Grille des tiers, affichée sur l'aperçu.
+    public var showsGrid: Bool
+    /// Niveau à bulle, affiché sur l'aperçu.
+    public var showsLevel: Bool
 
     public init(
         ratio: FrameRatio = .full,
         timer: SelfTimer = .off,
-        mirrorFront: Bool = false
+        mirrorFront: Bool = false,
+        showsGrid: Bool = true,
+        showsLevel: Bool = true
     ) {
         self.ratio = ratio
         self.timer = timer
         self.mirrorFront = mirrorFront
+        self.showsGrid = showsGrid
+        self.showsLevel = showsLevel
     }
 
     public static let `default` = CaptureSettings()
@@ -124,6 +132,8 @@ public struct CaptureSettingsStore {
         static let ratio = "aura.settings.ratio"
         static let timer = "aura.settings.timer"
         static let mirror = "aura.settings.mirrorFront"
+        static let grid = "aura.settings.grid"
+        static let level = "aura.settings.level"
     }
 
     private let defaults: UserDefaults
@@ -141,13 +151,20 @@ public struct CaptureSettingsStore {
         // `object(forKey:)` et pas `bool(forKey:)` : ce dernier confond
         // « jamais réglé » et « réglé à faux ».
         let mirror = defaults.object(forKey: Key.mirror) as? Bool ?? false
-        return CaptureSettings(ratio: ratio, timer: timer, mirrorFront: mirror)
+        let grid = defaults.object(forKey: Key.grid) as? Bool ?? true
+        let level = defaults.object(forKey: Key.level) as? Bool ?? true
+        return CaptureSettings(
+            ratio: ratio, timer: timer, mirrorFront: mirror,
+            showsGrid: grid, showsLevel: level
+        )
     }
 
     public func save(_ settings: CaptureSettings) {
         defaults.set(settings.ratio.rawValue, forKey: Key.ratio)
         defaults.set(settings.timer.rawValue, forKey: Key.timer)
         defaults.set(settings.mirrorFront, forKey: Key.mirror)
+        defaults.set(settings.showsGrid, forKey: Key.grid)
+        defaults.set(settings.showsLevel, forKey: Key.level)
     }
 }
 

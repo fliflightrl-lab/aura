@@ -26,7 +26,7 @@ struct CameraScreen: View {
     /// échouer à se créer, et l'écran caméra ne doit pas en dépendre.
     @State private var captureStore: CaptureStore?
     @State private var selected: FilmPreset = PresetLibrary.initial
-    @State private var compositionAids = true
+    @State private var showSettings = false
     @State private var flash: FlashMode = .off
     @State private var isFrontCamera = false
     @State private var settings = CaptureSettings()
@@ -109,16 +109,17 @@ struct CameraScreen: View {
 
             VStack(spacing: 0) {
                 topBar
-                // L'aperçu prend tout l'espace que les commandes laissent :
-                // deux ressorts au lieu d'un, pour qu'il reste au centre de
-                // l'écran plutôt que collé sous l'en-tête.
                 Spacer(minLength: 6)
                 preview
                 Spacer(minLength: 6)
-                modeSwitch
-                shutterRow
-                selectionBar
+                if showsLensSwitch {
+                    lensSwitch
+                        .padding(.bottom, 10)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                bottomBar
             }
+            .animation(.snappy(duration: 0.2), value: showsLensSwitch)
 
             if case .failed(let reason) = model.state {
                 failureOverlay(reason)
@@ -157,7 +158,6 @@ struct CameraScreen: View {
             pipeline.preset = newValue.preset
             persist()
         }
-        .onChange(of: compositionAids) { _, _ in persist() }
         .onChange(of: settings) { _, newValue in
             // Le miroir et le cadrage sont lus à chaque frame : le changement
             // est immédiat, y compris pendant un enregistrement.
@@ -170,8 +170,12 @@ struct CameraScreen: View {
                 selectedID: selected.id,
                 ambiances: PresetLibrary.ambiances,
                 films: PresetLibrary.films,
+                mood: PresetLibrary.moodCamera,
                 mine: customEntries,
-                onSelect: { selected = $0 },
+                onSelect: {
+                    selected = $0
+                    Haptics.select()
+                },
                 onCreate: {
                     showPicker = false
                     editorTarget = EditorTarget(seed: selected.preset, existing: false)
@@ -191,6 +195,13 @@ struct CameraScreen: View {
                 existing: target.existing,
                 onSave: { saveCustom($0) },
                 onDelete: deleteAction(for: target)
+            )
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsPanel(
+                timer: $settings.timer,
+                ratio: $settings.ratio,
+                mirrorFront: $settings.mirrorFront
             )
         }
         .sheet(isPresented: $showGallery) {
@@ -221,7 +232,8 @@ struct CameraScreen: View {
             MetalPreviewView(frame: model.latestFrame)
 
             CompositionOverlay(
-                isEnabled: compositionAids,
+                showsGrid: settings.showsGrid,
+                showsLevel: settings.showsLevel,
                 roll: level.roll,
                 isLevelValid: level.isMeasurementValid
             )
@@ -258,14 +270,6 @@ struct CameraScreen: View {
                 countdownView(countdown)
             }
         }
-        .overlay(alignment: .bottom) {
-            bottomControls
-                .padding(.bottom, 12)
-        }
-        .overlay(alignment: .trailing) {
-            sideDock
-                .padding(.trailing, 8)
-        }
         .overlay {
             if let focusRing {
                 focusRingView(focusRing)
@@ -293,42 +297,6 @@ struct CameraScreen: View {
 
     // MARK: - Réglages flottants
 
-    /// Ce qui flotte en bas de l'aperçu : l'optique (arrière seulement) et la
-    /// barre de réglages circulaire.
-    ///
-    /// Sur l'aperçu et pas sous lui : ces réglages changent ce qu'on voit, ils
-    /// doivent rester dans le même regard que le cadrage.
-    private var bottomControls: some View {
-        VStack(spacing: 8) {
-            if showsLensSwitch {
-                lensSwitch
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: showsLensSwitch)
-    }
-
-    /// La barre latérale : les réglages de prise de vue, à la verticale sur le
-    /// bord droit de l'aperçu.
-    ///
-    /// Verticale et non plus horizontale : couchée en bas, elle poussait le
-    /// cadre vers le haut et prenait la place de l'image. Sur le bord, elle ne
-    /// coûte que la largeur d'une pastille.
-    private var sideDock: some View {
-        SettingsDock(
-                flash: $flash,
-                timer: $settings.timer,
-                ratio: $settings.ratio,
-                mirrorFront: $settings.mirrorFront,
-                compositionAids: $compositionAids,
-                isFlashAvailable: !isFrontCamera,
-                // Toujours actif : c'est une préférence qui ne s'applique
-                // qu'à l'aperçu avant, et la désactiver selon la caméra
-                // empêcherait de la régler avant de basculer.
-                isMirrorAvailable: true
-            )
-    }
-
     private var showsLensSwitch: Bool {
         isUltraWideAvailable && !isFrontCamera
     }
@@ -339,6 +307,7 @@ struct CameraScreen: View {
             ForEach([CameraLens.ultraWide, CameraLens.wide], id: \.self) { candidate in
                 Button {
                     Task { await select(candidate) }
+                    Haptics.select()
                 } label: {
                     Text(candidate.title)
                         .font(.system(size: 11, weight: .semibold))
@@ -433,7 +402,7 @@ struct CameraScreen: View {
     private func focus(at location: CGPoint, in size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         camera.focus(at: CGPoint(x: location.x / size.width, y: location.y / size.height))
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        Haptics.rigid()
 
         let ring = FocusRing(point: location)
         withAnimation(.easeOut(duration: 0.14)) { focusRing = ring }
@@ -461,7 +430,7 @@ struct CameraScreen: View {
     // MARK: - Haut de l'écran
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 12) {
             AuraWordmark(height: 20)
 
             Spacer()
@@ -478,8 +447,38 @@ struct CameraScreen: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(Capsule().fill(.primary.opacity(0.08)))
-                .padding(.trailing, 6)
                 .accessibilityLabel("Enregistrement en cours, \(elapsedLabel)")
+            }
+
+            // Toggles de prise de vue, à portée de pouce. Flash n'existe que
+            // sur l'arrière ; grille et niveau sont indépendants.
+            topToggle(
+                flashSymbol,
+                isActive: flash != .off,
+                isEnabled: !isFrontCamera,
+                label: "Flash : \(flashLabel)"
+            ) {
+                flash = flash.next
+                camera.setFlash(flash)
+                Haptics.select()
+            }
+            topToggle(
+                "grid",
+                isActive: settings.showsGrid,
+                isEnabled: true,
+                label: settings.showsGrid ? "Masquer la grille" : "Afficher la grille"
+            ) {
+                settings.showsGrid.toggle()
+                Haptics.select()
+            }
+            topToggle(
+                "level",
+                isActive: settings.showsLevel,
+                isEnabled: true,
+                label: settings.showsLevel ? "Masquer le niveau" : "Afficher le niveau"
+            ) {
+                settings.showsLevel.toggle()
+                Haptics.select()
             }
 
             if model.millisecondsPerFrame > 0 {
@@ -490,75 +489,38 @@ struct CameraScreen: View {
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .opacity(0.35)
-                    .padding(.trailing, 4)
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 6)
     }
 
-    // MARK: - Mode
-
-    private var modeSwitch: some View {
-        HStack(spacing: 2) {
-            ForEach(CaptureMode.allCases, id: \.self) { candidate in
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) { mode = candidate }
-                } label: {
-                    Text(candidate.title)
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(1.0)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 5)
-                        .background {
-                            if mode == candidate {
-                                Capsule().fill(.primary.opacity(0.16))
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .disabled(isRecording)
-                .opacity(isRecording && mode != candidate ? 0.3 : 1)
-            }
+    /// Un toggle rond du haut. Largeur fixe : il ne déplace jamais ses voisins
+    /// quand son état change, contrairement à l'ancienne barre latérale qui
+    /// faisait apparaître un libellé et décalait tout le reste.
+    private func topToggle(
+        _ systemImage: String,
+        isActive: Bool,
+        isEnabled: Bool,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(isActive ? AuraTheme.gold : Color.primary.opacity(isEnabled ? 0.85 : 0.25))
+                .frame(width: 36, height: 36)
+                .contentShape(.circle)
         }
-        .padding(3)
-        .background(Capsule().fill(.primary.opacity(0.05)))
-        .padding(.bottom, 2)
-        .accessibilityLabel("Mode de capture")
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.35)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     // MARK: - Déclencheur
-
-    private var shutterRow: some View {
-        HStack {
-            glassButton(
-                systemImage: flashSymbol,
-                isActive: flash != .off,
-                isEnabled: mode == .photo && !isFrontCamera,
-                label: mode == .photo ? "Flash : \(flashLabel)" : "Flash indisponible en vidéo"
-            ) {
-                flash = flash.next
-                camera.setFlash(flash)
-            }
-
-            Spacer()
-
-            shutterButton
-
-            Spacer()
-
-            glassButton(
-                systemImage: "arrow.triangle.2.circlepath.camera",
-                isActive: isFrontCamera,
-                isEnabled: !isRecording,
-                label: "Changer de caméra"
-            ) {
-                Task { await switchCamera() }
-            }
-        }
-        .padding(.horizontal, 34)
-        .padding(.vertical, 10)
-    }
 
     /// Le déclencheur : un appui court prend une photo (ou bascule la vidéo),
     /// un maintien ouvre un plan sans quitter le mode photo.
@@ -611,7 +573,7 @@ struct CameraScreen: View {
     private func beginPress() {
         guard pressStart == nil else { return }
         pressStart = Date()
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        Haptics.select()
 
         longPressTask?.cancel()
         longPressTask = Task {
@@ -699,135 +661,130 @@ struct CameraScreen: View {
         }
     }
 
-    private func glassButton(
-        systemImage: String,
-        isActive: Bool,
-        isEnabled: Bool,
+    // MARK: - Barre de sélection (tout en bas)
+
+    // MARK: - Barre du bas (permanente)
+
+    /// Cinq boutons ronds en verre, toujours présents, comme dans la maquette :
+    /// pellicules/ambiance, vidéo, déclencheur, bascule de caméra, réglages.
+    ///
+    /// Chaque bouton a une largeur fixe : rien ne se décale quand un état
+    /// change, c'est le bug de l'ancienne barre latérale qui est écarté ici.
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            filmButton
+            Spacer(minLength: 0)
+            videoButton
+            Spacer(minLength: 0)
+            shutterButton
+            Spacer(minLength: 0)
+            flipButton
+            Spacer(minLength: 0)
+            settingsButton
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .background(
+            Capsule()
+                .fill(.primary.opacity(0.06))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
+        )
+    }
+
+    /// 1. Pellicules / ambiance : la couleur du preset, et l'entrée du sélecteur.
+    private var filmButton: some View {
+        dockButton(label: "Choisir une ambiance ou une pellicule, \(selected.name)") {
+            openPicker()
+        } content: {
+            Circle()
+                .fill(swatchGradient)
+                .frame(width: 38, height: 38)
+                .overlay {
+                    Image(systemName: "film")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.5), radius: 1, x: 0, y: 1)
+                }
+        }
+    }
+
+    /// 2. Vidéo : bascule le mode. Actif quand on est en vidéo.
+    private var videoButton: some View {
+        dockButton(
+            label: mode == .video ? "Passer en mode photo" : "Passer en mode vidéo",
+            isActive: mode == .video
+        ) {
+            setMode(mode == .video ? .photo : .video)
+        } content: {
+            Image(systemName: mode == .video ? "video.fill" : "video")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(mode == .video ? AuraTheme.gold : Color.primary.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .contentShape(.circle)
+        }
+    }
+
+    /// 4. Bascule de caméra avant / arrière.
+    private var flipButton: some View {
+        dockButton(
+            label: "Changer de caméra",
+            isActive: isFrontCamera,
+            isEnabled: !isRecording
+        ) {
+            Task { await switchCamera() }
+        } content: {
+            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(isFrontCamera ? AuraTheme.gold : Color.primary.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .contentShape(.circle)
+        }
+    }
+
+    /// 5. Paramètre : ouvre les réglages moins courants.
+    private var settingsButton: some View {
+        dockButton(label: "Réglages") {
+            showSettings = true
+        } content: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .contentShape(.circle)
+        }
+    }
+
+    /// Un petit bouton rond de la barre du bas, en verre.
+    private func dockButton(
         label: String,
-        action: @escaping () -> Void
+        isActive: Bool = false,
+        isEnabled: Bool = true,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> some View
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .regular))
-                .frame(width: 42, height: 42)
-                .contentShape(.circle)
+            content()
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
-        .opacity(isEnabled ? (isActive ? 1 : 0.55) : 0.2)
         .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.3)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
-    // MARK: - Barre de sélection (tout en bas)
-
-    /// Le choix du rendu, réduit à sa plus petite expression : un carré qui
-    /// montre le preset courant, son nom, et un crayon pour le retoucher.
-    ///
-    /// Toute la bande de presets a quitté cet endroit : elle prenait un tiers
-    /// de l'écran pour un choix qu'on fait une fois par photo. Le carré ouvre
-    /// le sélecteur à deux onglets, où les presets ont la place de se décrire.
-    private var selectionBar: some View {
-        HStack(spacing: 12) {
-            swatchButton
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selected.name)
-                    .font(.system(size: 16, weight: .regular, design: .serif))
-                    .lineLimit(1)
-                Text(selected.stock.uppercased())
-                    .font(.system(size: 9, weight: .medium))
-                    .tracking(1.2)
-                    .opacity(0.5)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { openPicker() }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(selected.name), \(selected.stock)")
-            .accessibilityAddTraits(.isButton)
-
-            galleryButton
-
-            Button {
-                if let custom = selectedCustom {
-                    editorTarget = EditorTarget(seed: custom, existing: true)
-                } else {
-                    editorTarget = EditorTarget(seed: selected.preset, existing: false)
-                }
-            } label: {
-                Image(systemName: selectedCustom == nil ? "plus" : "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .opacity(0.65)
-            .accessibilityLabel(
-                selectedCustom == nil
-                    ? "Créer une ambiance à partir de \(selected.name)"
-                    : "Modifier \(selected.name)"
-            )
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 12)
-        .padding(.vertical, 7)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
+    /// Bascule de mode photo / vidéo, avec retour haptique.
+    private func setMode(_ next: CaptureMode) {
+        guard next != mode, !isRecording else { return }
+        withAnimation(.snappy(duration: 0.18)) { mode = next }
+        Haptics.confirm()
     }
 
-    /// L'entrée de la relecture, discrète à côté du crayon : on y va après la
-    /// prise, pas pendant qu'on cadre.
-    private var galleryButton: some View {
-        Button {
-            showGallery = true
-        } label: {
-            Image(systemName: "rectangle.stack")
-                .font(.system(size: 13, weight: .regular))
-                .frame(width: 34, height: 34)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .opacity(0.65)
-        .disabled(captureStore == nil)
-        .accessibilityLabel("Relecture des prises")
-    }
-
-    /// Le petit carré de gauche : la couleur du preset, et l'entrée du sélecteur.
-    ///
-    /// Un carré et pas un cercle : c'est la forme de l'image qu'il annonce, et
-    /// il se distingue d'un coup d'œil des pastilles rondes des réglages.
-    private var swatchButton: some View {
-        Button {
-            openPicker()
-        } label: {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(swatchGradient)
-                .frame(width: 42, height: 42)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    // Le chevron dit qu'il y a quelque chose derrière. Sans
-                    // lui, un carré de couleur ressemble à un aperçu figé.
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 8, weight: .bold))
-                        .padding(3)
-                        .background(Circle().fill(.black.opacity(0.45)))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(3)
-                }
-                .contentShape(.rect(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Choisir une ambiance ou une pellicule, \(selected.name)")
-    }
-
-    /// Le dégradé du carré, déduit du preset : froid quand la température est
-    /// basse, chaud quand elle est haute, et saturé comme l'image le sera.
+    /// Le dégradé du bouton de rendu, déduit du preset : froid quand la
+    /// température est basse, chaud quand elle est haute, et saturé comme
+    /// l'image le sera.
     private var swatchGradient: LinearGradient {
         let preset = selected.preset
         // 2500 K → bleu (0.58), 6500 K → neutre (0.09), 9000 K → orangé (0.03).
@@ -859,7 +816,8 @@ struct CameraScreen: View {
         // regardant une ambiance maison fait chercher ce qu'on a sous les yeux.
         pickerTab = LibraryTab.containing(
             presetID: selected.id,
-            in: [.ambiances: PresetLibrary.ambiances + customEntries, .films: PresetLibrary.films]
+            films: PresetLibrary.films,
+            mood: PresetLibrary.moodCamera
         )
         showPicker = true
     }
@@ -885,7 +843,7 @@ struct CameraScreen: View {
     private func startCountdown(_ seconds: Int) {
         countdownTask?.cancel()
         withAnimation(.snappy(duration: 0.18)) { countdown = seconds }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.select()
 
         countdownTask = Task {
             var remaining = seconds
@@ -895,7 +853,7 @@ struct CameraScreen: View {
                 remaining -= 1
                 withAnimation(.snappy(duration: 0.18)) { countdown = remaining }
                 // Un tic par seconde : le décompte s'entend sans regarder.
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Haptics.select()
             }
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
@@ -943,6 +901,7 @@ struct CameraScreen: View {
                     pixelSize: rendered.size,
                     thumbnail: rendered.thumbnail
                 )
+                Haptics.success()
                 show(Banner(text: "Photo enregistrée", isError: false))
             } catch {
                 show(Banner(text: message(for: error), isError: true))
@@ -972,7 +931,7 @@ struct CameraScreen: View {
     }
 
     private func pulseShutter() {
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        Haptics.confirm()
         withAnimation(.easeOut(duration: 0.08)) { shutterPulse = true }
         Task {
             try? await Task.sleep(for: .milliseconds(90))
@@ -991,7 +950,7 @@ struct CameraScreen: View {
     private func beginRecording() {
         guard !isRecording else { return }
         isRecording = true
-        pulseShutter()
+        Haptics.rigid()
 
         let pipeline = self.pipeline
         let camera = self.camera
@@ -1052,6 +1011,7 @@ struct CameraScreen: View {
                     thumbnail: rendered.thumbnail
                 )
             }
+            Haptics.success()
             show(Banner(text: "Vidéo enregistrée", isError: false))
         } catch {
             show(Banner(text: message(for: error), isError: true))
@@ -1168,7 +1128,6 @@ struct CameraScreen: View {
             selected = PresetLibrary.entry(for: custom)
             pipeline.preset = custom
         }
-        compositionAids = saved.compositionAids
         settings = settingsStore.load()
         isUltraWideAvailable = camera.isUltraWideAvailable
         applyMirror()
@@ -1178,7 +1137,9 @@ struct CameraScreen: View {
     }
 
     private func persist() {
-        store.save(.init(presetID: selected.id, compositionAids: compositionAids))
+        // La grille et le niveau vivent dans `settings`, persistant déjà par
+        // `CaptureSettingsStore`. Ici, seul le preset choisi reste à retenir.
+        store.save(.init(presetID: selected.id, compositionAids: true))
     }
 
     // MARK: - Ambiances maison

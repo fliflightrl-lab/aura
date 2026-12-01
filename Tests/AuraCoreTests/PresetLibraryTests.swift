@@ -31,7 +31,7 @@ import Testing
 @Test func groupsPartitionTheLibrary() {
     #expect(PresetLibrary.presets(in: .ambiances) == PresetLibrary.ambiances)
     #expect(PresetLibrary.presets(in: .films) == PresetLibrary.films)
-    #expect(PresetLibrary.all.count == PresetLibrary.ambiances.count + PresetLibrary.films.count)
+    #expect(PresetLibrary.all.count == PresetLibrary.ambiances.count + PresetLibrary.films.count + PresetLibrary.moodCamera.count)
 }
 
 @Test func filmPresetsActuallyChangeTheImage() {

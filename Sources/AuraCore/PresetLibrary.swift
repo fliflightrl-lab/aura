@@ -263,6 +263,143 @@ public enum PresetLibrary {
         ),
     ]
 
+    // MARK: Émulations mood.camera
+
+    /// Les émulations de mood.camera, retranscrites dans nos réglages.
+    ///
+    /// mood.camera ne copie pas de pellicule précise : ses 14 émulations sont
+    /// des ambiances originales. Ici, chaque entrée vise la même intention
+    /// (dominante, contraste, saturation) à partir de la description publiée,
+    /// et s'affine à l'œil comme le reste de la bibliothèque.
+    public static let moodCamera: [FilmPreset] = [
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-analog", name: "Analog",
+                temperature: 6400, tint: -0.12, saturation: 1.15, contrast: 0.92,
+                shadowLift: 0.3, highlightSoftness: 0.2, grain: 0.35
+            ),
+            stock: "mood.camera",
+            note: "Rétro : tons verts saturés."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-apollo", name: "Apollo",
+                temperature: 7600, tint: 0.25, saturation: 1.25, contrast: 1.05,
+                shadowLift: 0.15, highlightSoftness: 0.25, grain: 0.25
+            ),
+            stock: "mood.camera",
+            note: "Roses et rouges intenses pour levers et couchers."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-arizona", name: "Arizona",
+                temperature: 7300, tint: 0.05, saturation: 1.3, contrast: 0.86,
+                shadowLift: 0.4, highlightSoftness: 0.3, grain: 0.2
+            ),
+            stock: "mood.camera",
+            note: "Faible contraste, couleurs chaudes saturées."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-calypso", name: "Calypso",
+                temperature: 7000, tint: 0.02, saturation: 1.35, contrast: 1.08,
+                shadowLift: 0.2, highlightSoftness: 0.2, grain: 0.15
+            ),
+            stock: "mood.camera",
+            note: "Été lumineux, bleus et oranges intenses."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-chrome", name: "Chrome",
+                temperature: 6800, tint: 0.15, saturation: 1.4, contrast: 1.25,
+                shadowLift: 0.05, highlightSoftness: 0.15, grain: 0.2
+            ),
+            stock: "mood.camera",
+            note: "Vibrant et percutant, teinte violette."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-cine", name: "Cine",
+                temperature: 7700, tint: -0.08, saturation: 1.15, contrast: 1.3,
+                shadowLift: 0.1, highlightSoftness: 0.25, grain: 0.25, halation: 0.2
+            ),
+            stock: "mood.camera",
+            note: "Contraste orange et sarcelle, allure cinéma."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-gold", name: "Gold",
+                temperature: 8200, tint: 0.05, saturation: 1.1, contrast: 1.0,
+                shadowLift: 0.25, highlightSoftness: 0.3, grain: 0.15
+            ),
+            stock: "mood.camera",
+            note: "Doré, chaud, pour les jours ensoleillés."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-mono", name: "Mono",
+                temperature: 6500, saturation: 0, contrast: 1.15,
+                shadowLift: 0.1, highlightSoftness: 0.15, grain: 0.3
+            ),
+            stock: "mood.camera",
+            note: "Monochrome équilibré, noir et blanc classique."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-noir", name: "Noir",
+                temperature: 5600, saturation: 0, contrast: 1.4,
+                shadowLift: 0, highlightSoftness: 0.05, grain: 0.4
+            ),
+            stock: "mood.camera",
+            note: "Monochrome dramatique, sensible aux tons froids."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-nord", name: "Nord",
+                temperature: 5200, tint: -0.05, saturation: 0.7, contrast: 0.95,
+                shadowLift: 0.25, highlightSoftness: 0.3, grain: 0.2
+            ),
+            stock: "mood.camera",
+            note: "Tons froids et assourdis, pour l'urbain."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-portra", name: "Portra",
+                temperature: 6800, tint: 0.05, saturation: 0.85, contrast: 0.9,
+                shadowLift: 0.4, highlightSoftness: 0.35, grain: 0.15
+            ),
+            stock: "mood.camera",
+            note: "Pastel doux, carnations chaudes."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-taiga", name: "Taiga",
+                temperature: 5400, tint: -0.12, saturation: 0.8, contrast: 1.0,
+                shadowLift: 0.2, highlightSoftness: 0.25, grain: 0.2
+            ),
+            stock: "mood.camera",
+            note: "Naturel assourdi, teinte bleu-vert."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-vista", name: "Vista",
+                temperature: 5800, tint: -0.05, saturation: 1.3, contrast: 1.05,
+                shadowLift: 0.15, highlightSoftness: 0.2, grain: 0.15
+            ),
+            stock: "mood.camera",
+            note: "Verts et bleus vibrants, pour les paysages."
+        ),
+        FilmPreset(
+            preset: AmbiancePreset(
+                id: "mc-xenon", name: "Xenon",
+                temperature: 4800, tint: -0.03, saturation: 0.9, contrast: 1.35,
+                shadowLift: 0, highlightSoftness: 0.15, grain: 0.25, halation: 0.15
+            ),
+            stock: "mood.camera",
+            note: "Contraste fort, tons froids, pour la nuit."
+        ),
+    ]
+
     // MARK: Accès
 
     public static func presets(in group: PresetGroup) -> [FilmPreset] {
@@ -273,7 +410,7 @@ public enum PresetLibrary {
         }
     }
 
-    public static var all: [FilmPreset] { ambiances + films }
+    public static var all: [FilmPreset] { ambiances + films + moodCamera }
 
     /// Habillage d'une ambiance créée par l'utilisateur.
     ///

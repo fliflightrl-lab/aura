@@ -137,30 +137,34 @@ struct LibraryTabTests {
         FilmPreset(preset: AmbiancePreset(id: id, name: id), stock: "x", note: "y")
     }
 
-    @Test("Il y a exactement deux onglets, Ambiances puis Pellicules")
-    func twoTabs() {
-        #expect(LibraryTab.allCases == [.ambiances, .films])
+    @Test("Il y a trois onglets, Ambiances puis Pellicules puis mood.camera")
+    func threeTabs() {
+        #expect(LibraryTab.allCases == [.ambiances, .films, .mood])
         #expect(LibraryTab.ambiances.title == "Ambiances")
         #expect(LibraryTab.films.title == "Pellicules")
+        #expect(LibraryTab.mood.title == "mood.camera")
     }
 
     @Test("Un onglet ne montre que son contenu")
     func tabsAreSeparate() {
         let ambiances = [entry("a1"), entry("a2")]
         let films = [entry("f1")]
+        let mood = [entry("m1")]
 
-        let a = LibraryLayout.sections(for: .ambiances, ambiances: ambiances, films: films, mine: [])
-        let f = LibraryLayout.sections(for: .films, ambiances: ambiances, films: films, mine: [])
+        let a = LibraryLayout.sections(for: .ambiances, ambiances: ambiances, films: films, mine: [], mood: mood)
+        let f = LibraryLayout.sections(for: .films, ambiances: ambiances, films: films, mine: [], mood: mood)
+        let m = LibraryLayout.sections(for: .mood, ambiances: ambiances, films: films, mine: [], mood: mood)
 
         #expect(LibraryLayout.flatten(a).map(\.id) == ["a1", "a2"])
         #expect(LibraryLayout.flatten(f).map(\.id) == ["f1"])
+        #expect(LibraryLayout.flatten(m).map(\.id) == ["m1"])
     }
 
     @Test("« Mes ambiances » est une section de l'onglet Ambiances, pas un onglet")
     func mineLivesInAmbiances() {
         let sections = LibraryLayout.sections(
             for: .ambiances,
-            ambiances: [entry("a1")], films: [entry("f1")], mine: [entry("m1")]
+            ambiances: [entry("a1")], films: [entry("f1")], mine: [entry("m1")], mood: []
         )
         #expect(sections.map(\.id) == ["ambiances", "mine"])
         #expect(sections.last?.title == "Mes ambiances")
@@ -170,42 +174,50 @@ struct LibraryTabTests {
     @Test("Sans ambiance maison, aucune section vide n'apparaît")
     func noEmptySection() {
         let sections = LibraryLayout.sections(
-            for: .ambiances, ambiances: [entry("a1")], films: [], mine: []
+            for: .ambiances, ambiances: [entry("a1")], films: [], mine: [], mood: []
         )
         #expect(sections.map(\.id) == ["ambiances"])
 
-        let none = LibraryLayout.sections(for: .films, ambiances: [], films: [], mine: [entry("m1")])
+        let none = LibraryLayout.sections(for: .films, ambiances: [], films: [], mine: [entry("m1")], mood: [])
         #expect(none.isEmpty)
+
+        let noMood = LibraryLayout.sections(for: .mood, ambiances: [], films: [], mine: [], mood: [])
+        #expect(noMood.isEmpty)
     }
 
-    @Test("Les ambiances maison n'apparaissent pas dans l'onglet Pellicules")
+    @Test("Les ambiances maison n'apparaissent pas dans les onglets Pellicules ni mood.camera")
     func mineNotInFilms() {
-        let sections = LibraryLayout.sections(
-            for: .films, ambiances: [], films: [entry("f1")], mine: [entry("m1")]
+        let films = LibraryLayout.sections(
+            for: .films, ambiances: [], films: [entry("f1")], mine: [entry("m1")], mood: [entry("x")]
         )
-        #expect(LibraryLayout.flatten(sections).map(\.id) == ["f1"])
+        #expect(LibraryLayout.flatten(films).map(\.id) == ["f1"])
+
+        let mood = LibraryLayout.sections(
+            for: .mood, ambiances: [], films: [entry("f1")], mine: [entry("m1")], mood: [entry("x")]
+        )
+        #expect(LibraryLayout.flatten(mood).map(\.id) == ["x"])
     }
 
     @Test("L'onglet à ouvrir est celui du preset sélectionné")
     func tabContainingPreset() {
-        let library: [PresetGroup: [FilmPreset]] = [
-            .ambiances: [entry("a1")],
-            .films: [entry("f1")],
-        ]
-        #expect(LibraryTab.containing(presetID: "f1", in: library) == .films)
-        #expect(LibraryTab.containing(presetID: "a1", in: library) == .ambiances)
-        // Preset retiré, ou ambiance maison : on retombe sur Ambiances.
-        #expect(LibraryTab.containing(presetID: "disparu", in: library) == .ambiances)
+        let films = [entry("f1")]
+        let mood = [entry("m1")]
+        #expect(LibraryTab.containing(presetID: "f1", films: films, mood: mood) == .films)
+        #expect(LibraryTab.containing(presetID: "m1", films: films, mood: mood) == .mood)
+        #expect(LibraryTab.containing(presetID: "a1", films: films, mood: mood) == .ambiances)
+        // Preset retiré : on retombe sur Ambiances.
+        #expect(LibraryTab.containing(presetID: "disparu", films: films, mood: mood) == .ambiances)
     }
 
-    @Test("La bibliothèque livrée remplit bien les deux onglets")
-    func shippedLibraryFillsBothTabs() {
+    @Test("La bibliothèque livrée remplit bien les trois onglets")
+    func shippedLibraryFillsAllTabs() {
         for tab in LibraryTab.allCases {
             let sections = LibraryLayout.sections(
                 for: tab,
                 ambiances: PresetLibrary.ambiances,
                 films: PresetLibrary.films,
-                mine: []
+                mine: [],
+                mood: PresetLibrary.moodCamera
             )
             #expect(!LibraryLayout.flatten(sections).isEmpty, "\(tab.title)")
         }

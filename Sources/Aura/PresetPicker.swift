@@ -13,6 +13,7 @@ struct PresetPicker: View {
     let selectedID: String
     let ambiances: [FilmPreset]
     let films: [FilmPreset]
+    let mood: [FilmPreset]
     let mine: [FilmPreset]
     let onSelect: (FilmPreset) -> Void
     let onCreate: () -> Void
@@ -65,7 +66,7 @@ struct PresetPicker: View {
     }
 
     private var sections: [LibrarySection] {
-        LibraryLayout.sections(for: tab, ambiances: ambiances, films: films, mine: mine)
+        LibraryLayout.sections(for: tab, ambiances: ambiances, films: films, mine: mine, mood: mood)
     }
 
     // MARK: Onglets
