@@ -19,6 +19,11 @@ targets:
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # iPhone uniquement. L'app est en portrait, pensée pour un capteur de
+        # téléphone ; laisser l'iPad dans la cible imposerait de supporter
+        # toutes les orientations (et le multitâche) pour un écran qu'on ne
+        # vise pas.
+        TARGETED_DEVICE_FAMILY: "1"
     sources:
       - Sources/Aura
     dependencies:
