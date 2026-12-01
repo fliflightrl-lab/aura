@@ -30,6 +30,11 @@ preuve contraire. Sert d'entrée à la session d'architecture.
 et suivants. Le fallback pré-26 doublerait l'UI à écrire et à tester pour un
 différenciateur qui est justement le verre.
 
+**iPhone uniquement** (`TARGETED_DEVICE_FAMILY = 1`). L'app est en portrait et
+pensée pour un capteur de téléphone ; garder l'iPad dans la cible imposerait de
+supporter toutes les orientations et le multitâche pour un écran qu'on ne vise
+pas. Corollaire : plus d'avertissement d'orientation au build.
+
 ## Budget mémoire (mesuré)
 
 Un buffer 12 MP (4032 × 3024) :
