@@ -16,3 +16,5 @@ build/
 *.cer
 ExportOptions.plist
 .envci-logs/
+ck/
+ci-ipa/
