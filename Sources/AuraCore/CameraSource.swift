@@ -85,6 +85,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     /// qui exige ses dimensions avant la première image.
     private var lastFrameSize: CGSize?
     private var recording: VideoRecording?
+    /// Vrai entre `start()` et `stop()` : c'est ce qui autorise la reprise
+    /// automatique. Une session arrêtée volontairement ne doit pas revivre.
+    private var wantsRunning = false
+    private var observers: [NSObjectProtocol] = []
 
     public override init() {
         let (stream, continuation) = AsyncStream<Frame>.makeStream(
@@ -96,6 +100,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
         continuation.finish()
     }
 
@@ -137,6 +142,8 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
 
     public func start() async throws {
         try await Self.requestPermission()
+        stateLock.withLock { wantsRunning = true }
+        installObservers()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
                 do {
@@ -151,6 +158,7 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     }
 
     public func stop() async {
+        stateLock.withLock { wantsRunning = false }
         // Un enregistrement en cours ne survit pas à l'arrêt de la session :
         // il n'y aurait plus de frames pour le terminer proprement.
         let pending = stateLock.withLock { () -> VideoRecording? in
@@ -171,6 +179,37 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
             }
         }
         finish(.failure(FrameSourceError.captureFailed("session arrêtée")))
+    }
+
+    // MARK: - Reprise après interruption
+
+    /// iOS peut suspendre la session sans passer par `stop()` : appel
+    /// entrant, Siri, autre app qui prend la caméra, erreur d'exécution.
+    /// Sans reprise, l'aperçu reste sur la dernière image — c'est le gel qu'on
+    /// voyait en revenant dans l'app.
+    private func installObservers() {
+        let needsInstall = stateLock.withLock { observers.isEmpty }
+        guard needsInstall else { return }
+
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            AVCaptureSession.runtimeErrorNotification,
+            AVCaptureSession.interruptionEndedNotification,
+        ]
+        let created = names.map { name in
+            center.addObserver(forName: name, object: session, queue: nil) { [weak self] _ in
+                self?.recover()
+            }
+        }
+        stateLock.withLock { observers = created }
+    }
+
+    /// Relance la session si elle devrait tourner et ne tourne pas.
+    private func recover() {
+        sessionQueue.async { [self] in
+            guard stateLock.withLock({ wantsRunning }), !session.isRunning else { return }
+            session.startRunning()
+        }
     }
 
     // MARK: - Configuration

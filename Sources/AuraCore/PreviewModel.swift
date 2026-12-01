@@ -39,11 +39,29 @@ public final class PreviewModel {
 
     @ObservationIgnored private let source: any FrameSource
     @ObservationIgnored private let pipeline: any RenderPipeline
+    @ObservationIgnored private let stallTimeout: Duration?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Dernier arrêt de source en cours : le prochain démarrage l'attend.
+    ///
+    /// Cycle de vie SÉRIALISÉ : sans ça, un `stop()` suivi d'un `start()`
+    /// (retour au premier plan) lançait deux tâches non ordonnées, et l'arrêt
+    /// tardif coupait la session que le démarrage venait de lancer. L'image
+    /// restait figée alors que l'écran se croyait « en marche ».
+    @ObservationIgnored private var teardown: Task<Void, Never>?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
 
-    public init(source: any FrameSource, pipeline: any RenderPipeline) {
+    /// - Parameter stallTimeout: si, une fois l'image apparue, plus aucune
+    ///   frame n'arrive pendant cette durée, la source est relancée. C'est le
+    ///   filet d'une session que iOS a suspendue sans prévenir. `nil` coupe la
+    ///   surveillance (tests).
+    public init(
+        source: any FrameSource,
+        pipeline: any RenderPipeline,
+        stallTimeout: Duration? = nil
+    ) {
         self.source = source
         self.pipeline = pipeline
+        self.stallTimeout = stallTimeout
     }
 
     /// Démarre la source et la boucle de rendu. Idempotent.
@@ -53,8 +71,15 @@ public final class PreviewModel {
 
         let source = self.source
         let pipeline = self.pipeline
+        let previousStop = teardown
 
         task = Task { [weak self] in
+            // Un arrêt encore en cours doit finir AVANT qu'on redémarre.
+            await previousStop?.value
+            // Annulé pendant l'attente (stop() juste après start()) : ne pas
+            // démarrer une session que plus personne ne consomme.
+            if Task.isCancelled { return }
+
             do {
                 try await source.start()
                 for await frame in source.frames {
@@ -62,26 +87,70 @@ public final class PreviewModel {
                     // Une frame en retard est abandonnée par le flux
                     // (bufferingNewest(1)) : on ne rend jamais du passé.
                     self?.rawFrame = frame
-                    let start = DispatchTime.now().uptimeNanoseconds
+                    let begin = DispatchTime.now().uptimeNanoseconds
                     let rendered = try await pipeline.render(frame)
-                    let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                    let elapsed = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1_000_000
                     self?.publish(rendered, milliseconds: elapsed)
                 }
             } catch is CancellationError {
                 // Arrêt volontaire : pas une erreur.
             } catch {
-                self?.fail(error)
+                // Une tâche annulée n'a plus la parole : elle écraserait
+                // l'état de la tâche qui l'a remplacée.
+                if !Task.isCancelled { self?.fail(error) }
             }
         }
+        startWatchdog()
     }
 
     /// Arrête la boucle et la source. Idempotent.
     public func stop() {
-        task?.cancel()
+        watchdog?.cancel()
+        watchdog = nil
+
+        let running = task
+        running?.cancel()
         task = nil
+
         let source = self.source
-        Task { await source.stop() }
+        let previousStop = teardown
+        teardown = Task {
+            await previousStop?.value
+            // La boucle doit être sortie avant que la source ne s'arrête.
+            await running?.value
+            await source.stop()
+        }
         if case .running = state { state = .idle }
+    }
+
+    /// Arrêt complet puis démarrage, dans cet ordre garanti.
+    ///
+    /// Repartir d'une session neuve est plus fiable que d'espérer que
+    /// l'ancienne n'a pas été suspendue.
+    public func restart() {
+        stop()
+        start()
+    }
+
+    private func startWatchdog() {
+        watchdog?.cancel()
+        guard let stallTimeout else { return }
+
+        watchdog = Task { [weak self] in
+            var last = -1
+            while !Task.isCancelled {
+                try? await Task.sleep(for: stallTimeout)
+                guard !Task.isCancelled, let self else { return }
+                guard case .running = self.state else { continue }
+                // `> 0` : tant qu'aucune image n'est apparue (fenêtre
+                // d'autorisation caméra ouverte), il n'y a rien à relancer.
+                if self.framesRendered > 0, self.framesRendered == last {
+                    self.restart()
+                    return
+                }
+                last = self.framesRendered
+            }
+        }
     }
 
     private func publish(_ frame: Frame, milliseconds: Double) {

@@ -87,7 +87,13 @@ struct CameraScreen: View {
         let camera = CameraSource()
         self.pipeline = pipeline
         _camera = State(initialValue: camera)
-        _model = State(initialValue: PreviewModel(source: camera, pipeline: pipeline))
+        // Le délai de surveillance est large : une vraie caméra livre 30
+        // images par seconde, trois secondes de silence ne sont pas un à-coup.
+        _model = State(initialValue: PreviewModel(
+            source: camera,
+            pipeline: pipeline,
+            stallTimeout: .seconds(3)
+        ))
     }
 
     var body: some View {
@@ -118,7 +124,10 @@ struct CameraScreen: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                model.start()
+                // `restart()` et pas `start()` : au retour, la session a pu
+                // être suspendue par iOS. Repartir d'un arrêt complet puis
+                // d'un démarrage, dans cet ordre garanti, évite l'image figée.
+                model.restart()
                 level.start()
             case .background:
                 // Laisser une session caméra tourner en arrière-plan vide la
