@@ -7,8 +7,8 @@ import Foundation
 /// copie légère (miniature + réglages) pour que la relecture montre **le rendu
 /// exact** de chaque cliché. Une photo re-rendue depuis le preset courant
 /// mentirait : elle afficherait les réglages d'aujourd'hui sur une image d'hier.
-public struct Capture: Identifiable, Sendable, Equatable {
-    public enum Kind: String, Sendable {
+public struct Capture: Identifiable, Sendable, Equatable, Codable {
+    public enum Kind: String, Sendable, Codable {
         case photo
         case video
     }

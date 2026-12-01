@@ -38,7 +38,7 @@ public final class FileFrameSource: FrameSource {
         await state.start {
             // Flux neuf : le précédent est mort avec son consommateur.
             stream.renew()
-            Task.detached {
+            return Task.detached {
                 var tick = 0.0
                 while !Task.isCancelled {
                     stream.yield(Frame(pixelBuffer: frame.pixelBuffer, timestamp: tick))

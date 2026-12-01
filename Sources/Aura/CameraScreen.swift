@@ -21,6 +21,10 @@ struct CameraScreen: View {
     /// L'onglet ouvert par le carré : on rouvre là où on avait regardé.
     @State private var pickerTab: LibraryTab = .ambiances
     @State private var showPicker = false
+    @State private var showGallery = false
+    /// Le journal des prises. Créé au premier affichage : son dossier peut
+    /// échouer à se créer, et l'écran caméra ne doit pas en dépendre.
+    @State private var captureStore: CaptureStore?
     @State private var selected: FilmPreset = PresetLibrary.initial
     @State private var compositionAids = true
     @State private var flash: FlashMode = .off
@@ -188,6 +192,13 @@ struct CameraScreen: View {
                 onSave: { saveCustom($0) },
                 onDelete: deleteAction(for: target)
             )
+        }
+        .sheet(isPresented: $showGallery) {
+            if let captureStore {
+                GalleryScreen(store: captureStore) { presetID in
+                    applyPreset(id: presetID)
+                }
+            }
         }
     }
 
@@ -737,6 +748,8 @@ struct CameraScreen: View {
             .accessibilityLabel("\(selected.name), \(selected.stock)")
             .accessibilityAddTraits(.isButton)
 
+            galleryButton
+
             Button {
                 if let custom = selectedCustom {
                     editorTarget = EditorTarget(seed: custom, existing: true)
@@ -763,6 +776,23 @@ struct CameraScreen: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
+    }
+
+    /// L'entrée de la relecture, discrète à côté du crayon : on y va après la
+    /// prise, pas pendant qu'on cadre.
+    private var galleryButton: some View {
+        Button {
+            showGallery = true
+        } label: {
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 13, weight: .regular))
+                .frame(width: 34, height: 34)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .opacity(0.65)
+        .disabled(captureStore == nil)
+        .accessibilityLabel("Relecture des prises")
     }
 
     /// Le petit carré de gauche : la couleur du preset, et l'entrée du sélecteur.
@@ -888,6 +918,7 @@ struct CameraScreen: View {
         let aspect = previewAspect
         let pipeline = self.pipeline
         let camera = self.camera
+        let preset = selected
 
         Task {
             defer { isCapturing = false }
@@ -895,15 +926,49 @@ struct CameraScreen: View {
                 let photo = try await camera.capturePhoto()
                 // Le rendu 12 MP et l'encodage JPEG bloqueraient le main
                 // thread une fraction de seconde : on les sort de l'acteur.
-                let jpeg = try await Task.detached(priority: .userInitiated) {
-                    try pipeline.captureJPEG(from: photo.pixelBuffer, croppedTo: aspect)
+                // La vignette de la relecture sort du même passage : elle est
+                // le rendu exact de ce qui vient d'être écrit.
+                let rendered = try await Task.detached(priority: .userInitiated) {
+                    (
+                        jpeg: try pipeline.captureJPEG(from: photo.pixelBuffer, croppedTo: aspect),
+                        thumbnail: try? pipeline.thumbnailJPEG(from: photo.pixelBuffer, croppedTo: aspect),
+                        size: pipeline.outputSize(for: photo.pixelBuffer, croppedTo: aspect)
+                    )
                 }.value
-                try await PhotoLibrarySaver.save(jpeg: jpeg)
+
+                try await PhotoLibrarySaver.save(jpeg: rendered.jpeg)
+                await record(
+                    kind: .photo,
+                    preset: preset,
+                    pixelSize: rendered.size,
+                    thumbnail: rendered.thumbnail
+                )
                 show(Banner(text: "Photo enregistrée", isError: false))
             } catch {
                 show(Banner(text: message(for: error), isError: true))
             }
         }
+    }
+
+    /// Ajoute une prise au journal de relecture.
+    ///
+    /// L'échec est silencieux : la photo est déjà dans la pellicule, et une
+    /// vignette manquante ne justifie pas d'afficher une erreur pour un
+    /// enregistrement qui a réussi.
+    private func record(
+        kind: Capture.Kind,
+        preset: FilmPreset,
+        pixelSize: CGSize,
+        thumbnail: Data?
+    ) async {
+        guard let captureStore else { return }
+        let capture = Capture(
+            kind: kind,
+            presetName: preset.name,
+            presetID: preset.id,
+            pixelSize: pixelSize
+        )
+        await captureStore.add(capture, thumbnail: thumbnail)
     }
 
     private func pulseShutter() {
@@ -962,10 +1027,31 @@ struct CameraScreen: View {
         recordingStart = nil
 
         let camera = self.camera
+        let pipeline = self.pipeline
+        let preset = selected
+        // La vignette d'une vidéo vient de la dernière frame de l'aperçu : le
+        // fichier vidéo n'est pas décodable ici, et c'est bien l'image qu'on
+        // avait sous les yeux qui doit s'afficher dans la relecture.
+        let lastFrame = model.latestFrame
+        let aspect = settings.ratio.cropAspect
         do {
             let url = try await camera.stopRecording()
             try await PhotoLibrarySaver.save(video: url)
             try? FileManager.default.removeItem(at: url)
+            if let lastFrame {
+                let rendered = await Task.detached(priority: .utility) {
+                    (
+                        thumbnail: try? pipeline.thumbnailJPEG(from: lastFrame.pixelBuffer, croppedTo: aspect),
+                        size: pipeline.outputSize(for: lastFrame.pixelBuffer, croppedTo: aspect)
+                    )
+                }.value
+                await record(
+                    kind: .video,
+                    preset: preset,
+                    pixelSize: rendered.size,
+                    thumbnail: rendered.thumbnail
+                )
+            }
             show(Banner(text: "Vidéo enregistrée", isError: false))
         } catch {
             show(Banner(text: message(for: error), isError: true))
@@ -1064,6 +1150,11 @@ struct CameraScreen: View {
     // MARK: - Mémoire
 
     private func restore() async {
+        if captureStore == nil {
+            // Dossier indisponible (stockage plein, sandbox) : la relecture
+            // reste vide, la caméra fonctionne quand même.
+            captureStore = try? CaptureStore()
+        }
         customPresets = customStore.load()
 
         let saved = store.load(
@@ -1111,6 +1202,20 @@ struct CameraScreen: View {
         customPresets = customStore.delete(id: id)
         if selected.id == id {
             selected = PresetLibrary.initial
+        }
+    }
+
+    /// Réapplique le rendu d'une prise relue.
+    ///
+    /// L'ambiance a pu être supprimée depuis : dans ce cas on le dit, plutôt
+    /// que de laisser la barre afficher un preset qui n'existe plus.
+    private func applyPreset(id: String) {
+        if let match = PresetLibrary.all.first(where: { $0.id == id }) {
+            selected = match
+        } else if let custom = customPresets.first(where: { $0.id == id }) {
+            selected = PresetLibrary.entry(for: custom)
+        } else {
+            show(Banner(text: "Cette ambiance n'existe plus", isError: true))
         }
     }
 

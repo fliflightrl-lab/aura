@@ -169,6 +169,46 @@ public final class CoreImagePipeline: RenderPipeline, @unchecked Sendable {
         return data
     }
 
+    /// Encode une miniature JPEG pour la relecture.
+    ///
+    /// Même chaîne que la photo — même recadrage, même preset, même miroir —
+    /// mais réduite avant l'encodage : la relecture affiche des vignettes, pas
+    /// des images pleine résolution. Le rendu est identique à la photo, donc la
+    /// vignette ne ment pas sur ce qui a été écrit.
+    public func thumbnailJPEG(
+        from buffer: CVPixelBuffer,
+        croppedTo aspect: CGFloat?,
+        maxDimension: CGFloat = 640,
+        quality: Double = 0.72
+    ) throws -> Data {
+        var image = prepared(CIImage(cvPixelBuffer: buffer), aspect: aspect)
+
+        let longEdge = max(image.extent.width, image.extent.height)
+        if longEdge > maxDimension, longEdge > 0 {
+            let scale = maxDimension / longEdge
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let data = context.jpegRepresentation(
+                of: image,
+                colorSpace: colorSpace,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]
+              )
+        else {
+            throw FrameSourceError.captureFailed("vignette impossible")
+        }
+        return data
+    }
+
+    /// Taille en pixels de l'image qui sera écrite, recadrage et preset compris.
+    ///
+    /// Sert à l'index de la relecture : la taille affichée doit être celle du
+    /// fichier, pas celle du buffer d'entrée ni de la vignette.
+    public func outputSize(for buffer: CVPixelBuffer, croppedTo aspect: CGFloat?) -> CGSize {
+        prepared(CIImage(cvPixelBuffer: buffer), aspect: aspect).extent.size
+    }
+
     /// Applique le preset courant, et rien d'autre.
     private func prepared(_ image: CIImage, aspect: CGFloat?) -> CIImage {
         let preset = self.preset
