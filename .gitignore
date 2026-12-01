@@ -15,4 +15,4 @@ build/
 *.mobileprovision
 *.cer
 ExportOptions.plist
-.env
+.envci-logs/
