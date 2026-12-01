@@ -27,10 +27,17 @@ struct CaptureSettingsTests {
 
     @Test("Les rapports sont exprimés en portrait")
     func aspects() {
-        #expect(FrameRatio.full.aspect == 3.0 / 4.0)
-        #expect(FrameRatio.square.aspect == 1)
-        #expect(FrameRatio.portrait.aspect == 4.0 / 5.0)
-        #expect(FrameRatio.wide.aspect == 9.0 / 16.0)
+        // Comparaison à tolérance : un rapport est un flottant, l'égalité bit
+        // à bit n'est pas ce qu'on veut vérifier — la valeur, si.
+        let expected: [(FrameRatio, Double)] = [
+            (.full, 3.0 / 4.0),
+            (.square, 1.0),
+            (.portrait, 4.0 / 5.0),
+            (.wide, 9.0 / 16.0),
+        ]
+        for (ratio, value) in expected {
+            #expect(abs(Double(ratio.aspect) - value) < 1e-9)
+        }
     }
 
     @Test("Le bouton de cadrage fait le tour complet sans se bloquer")
