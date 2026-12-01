@@ -14,6 +14,9 @@ public enum Zoom {
     ///
     /// Une valeur non finie (geste qui part en vrille, division par zéro)
     /// retombe sur 1 : jamais de zoom invalide ne doit atteindre le capteur.
+    /// Un maximum inconnu retombe aussi sur 1 — on ne devine pas un plafond
+    /// qu'on ne peut pas vérifier, et une affectation hors bornes lève une
+    /// exception Objective-C côté `AVCaptureDevice`.
     public static func clamped(_ factor: CGFloat, maxAvailable: CGFloat) -> CGFloat {
         guard factor.isFinite else { return 1 }
         let ceiling = max(1, min(maxAvailable.isFinite ? maxAvailable : 1, limit))

@@ -30,8 +30,11 @@ struct ZoomTests {
     func degenerateMaximum() {
         #expect(Zoom.clamped(3, maxAvailable: 0) == 1)
         #expect(Zoom.clamped(3, maxAvailable: -5) == 1)
-        #expect(Zoom.clamped(3, maxAvailable: .infinity) == 3)
         #expect(Zoom.clamped(3, maxAvailable: .nan) == 1)
+        // Un maximum infini est un maximum inconnu : on ne devine pas un
+        // plafond, on refuse simplement de zoomer plutôt que de risquer une
+        // affectation hors bornes côté capture.
+        #expect(Zoom.clamped(3, maxAvailable: .infinity) == 1)
     }
 
     @Test("Un facteur non fini retombe sur 1")
