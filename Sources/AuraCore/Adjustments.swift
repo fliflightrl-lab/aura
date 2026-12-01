@@ -19,7 +19,14 @@ public struct AdjustmentSpec: Identifiable, Sendable {
     public let range: ClosedRange<Double>
     /// Valeur qui ne change rien à l'image.
     public let neutral: Double
-    let keyPath: WritableKeyPath<AmbiancePreset, Double>
+    /// Lecture et écriture du champ, sous forme de fonctions.
+    ///
+    /// Un `WritableKeyPath` serait plus court à écrire, mais il n'est pas
+    /// `Sendable` dans la bibliothèque standard : le catalogue traverse des
+    /// frontières de concurrence pour alimenter la vue, donc il porte des
+    /// closures `@Sendable` à la place.
+    let read: @Sendable (AmbiancePreset) -> Double
+    let write: @Sendable (inout AmbiancePreset, Double) -> Void
     let format: @Sendable (Double) -> String
 
     public init(
@@ -28,7 +35,8 @@ public struct AdjustmentSpec: Identifiable, Sendable {
         section: Section,
         range: ClosedRange<Double>,
         neutral: Double,
-        keyPath: WritableKeyPath<AmbiancePreset, Double>,
+        read: @escaping @Sendable (AmbiancePreset) -> Double,
+        write: @escaping @Sendable (inout AmbiancePreset, Double) -> Void,
         format: @escaping @Sendable (Double) -> String
     ) {
         self.id = id
@@ -36,11 +44,12 @@ public struct AdjustmentSpec: Identifiable, Sendable {
         self.section = section
         self.range = range
         self.neutral = neutral
-        self.keyPath = keyPath
+        self.read = read
+        self.write = write
         self.format = format
     }
 
-    public func value(in preset: AmbiancePreset) -> Double { preset[keyPath: keyPath] }
+    public func value(in preset: AmbiancePreset) -> Double { read(preset) }
 
     public func display(_ value: Double) -> String { format(value) }
 
@@ -50,14 +59,14 @@ public struct AdjustmentSpec: Identifiable, Sendable {
     /// `AmbiancePreset.clamped()` — un curseur ne doit jamais envoyer de NaN au GPU.
     public func apply(_ value: Double, to preset: inout AmbiancePreset) {
         guard value.isFinite else {
-            preset[keyPath: keyPath] = neutral
+            write(&preset, neutral)
             return
         }
-        preset[keyPath: keyPath] = min(max(value, range.lowerBound), range.upperBound)
+        write(&preset, min(max(value, range.lowerBound), range.upperBound))
     }
 
     public func reset(_ preset: inout AmbiancePreset) {
-        preset[keyPath: keyPath] = neutral
+        write(&preset, neutral)
     }
 
     /// Vrai si le réglage s'écarte du neutre : sert à marquer les curseurs
@@ -74,52 +83,52 @@ public enum Adjustments {
     public static let all: [AdjustmentSpec] = [
         AdjustmentSpec(
             id: "exposure", title: "Exposition", section: .light,
-            range: -2...2, neutral: 0, keyPath: \.exposure,
+            range: -2...2, neutral: 0, read: { $0.exposure }, write: { $0.exposure = $1 },
             format: { String(format: "%+.2f", $0) }
         ),
         AdjustmentSpec(
             id: "contrast", title: "Contraste", section: .light,
-            range: 0.5...1.5, neutral: 1, keyPath: \.contrast,
+            range: 0.5...1.5, neutral: 1, read: { $0.contrast }, write: { $0.contrast = $1 },
             format: { String(format: "%.2f", $0) }
         ),
         AdjustmentSpec(
             id: "shadowLift", title: "Ombres", section: .light,
-            range: 0...1, neutral: 0, keyPath: \.shadowLift,
+            range: 0...1, neutral: 0, read: { $0.shadowLift }, write: { $0.shadowLift = $1 },
             format: percent
         ),
         AdjustmentSpec(
             id: "highlightSoftness", title: "Hautes lumières", section: .light,
-            range: 0...1, neutral: 0, keyPath: \.highlightSoftness,
+            range: 0...1, neutral: 0, read: { $0.highlightSoftness }, write: { $0.highlightSoftness = $1 },
             format: percent
         ),
         AdjustmentSpec(
             id: "temperature", title: "Température", section: .color,
-            range: 2500...9000, neutral: 6500, keyPath: \.temperature,
+            range: 2500...9000, neutral: 6500, read: { $0.temperature }, write: { $0.temperature = $1 },
             format: { "\(Int($0.rounded())) K" }
         ),
         AdjustmentSpec(
             id: "tint", title: "Teinte", section: .color,
-            range: -1...1, neutral: 0, keyPath: \.tint,
+            range: -1...1, neutral: 0, read: { $0.tint }, write: { $0.tint = $1 },
             format: { String(format: "%+.2f", $0) }
         ),
         AdjustmentSpec(
             id: "saturation", title: "Saturation", section: .color,
-            range: 0...2, neutral: 1, keyPath: \.saturation,
+            range: 0...2, neutral: 1, read: { $0.saturation }, write: { $0.saturation = $1 },
             format: { String(format: "%.2f", $0) }
         ),
         AdjustmentSpec(
             id: "vignette", title: "Vignettage", section: .texture,
-            range: 0...1, neutral: 0, keyPath: \.vignette,
+            range: 0...1, neutral: 0, read: { $0.vignette }, write: { $0.vignette = $1 },
             format: percent
         ),
         AdjustmentSpec(
             id: "grain", title: "Grain", section: .texture,
-            range: 0...1, neutral: 0, keyPath: \.grain,
+            range: 0...1, neutral: 0, read: { $0.grain }, write: { $0.grain = $1 },
             format: percent
         ),
         AdjustmentSpec(
             id: "halation", title: "Halation", section: .texture,
-            range: 0...1, neutral: 0, keyPath: \.halation,
+            range: 0...1, neutral: 0, read: { $0.halation }, write: { $0.halation = $1 },
             format: percent
         ),
     ]
