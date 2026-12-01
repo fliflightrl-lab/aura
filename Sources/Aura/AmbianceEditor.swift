@@ -50,40 +50,24 @@ struct AmbianceEditor: View {
                     previewPane
                     nameField
 
-                    section("Lumière") {
-                        sliderRow("Exposition", value: $draft.exposure, range: -2...2,
-                                  display: String(format: "%+.2f", draft.exposure))
-                        sliderRow("Ombres", value: $draft.shadowLift, range: 0...1,
-                                  display: percent(draft.shadowLift))
-                        sliderRow("Hautes lumières", value: $draft.highlightSoftness, range: 0...1,
-                                  display: percent(draft.highlightSoftness))
-                        sliderRow("Vignettage", value: $draft.vignette, range: 0...1,
-                                  display: percent(draft.vignette))
-                    }
-
-                    section("Couleur") {
-                        sliderRow("Température", value: $draft.temperature, range: 2500...9000,
-                                  display: "\(Int(draft.temperature)) K")
-                        sliderRow("Teinte", value: $draft.tint, range: -1...1,
-                                  display: String(format: "%+.2f", draft.tint))
-                        sliderRow("Saturation", value: $draft.saturation, range: 0...2,
-                                  display: String(format: "%.2f", draft.saturation))
-                        sliderRow("Contraste", value: $draft.contrast, range: 0.5...1.5,
-                                  display: String(format: "%.2f", draft.contrast))
-                    }
-
-                    section("Grain") {
-                        sliderRow("Grain", value: $draft.grain, range: 0...1,
-                                  display: percent(draft.grain))
-                        sliderRow("Halation", value: $draft.halation, range: 0...1,
-                                  display: percent(draft.halation))
+                    // Les curseurs viennent du catalogue `Adjustments` : ajouter un
+                    // réglage à l'app n'oblige pas à toucher à cette vue.
+                    ForEach(AdjustmentSpec.Section.allCases, id: \.self) { group in
+                        section(group.rawValue) {
+                            ForEach(Adjustments.specs(in: group)) { spec in
+                                adjustmentRow(spec)
+                            }
+                        }
                     }
 
                     Button("Tout remettre à zéro") {
-                        draft = AmbiancePreset(id: draft.id, name: draft.name)
+                        withAnimation(.snappy(duration: 0.18)) {
+                            draft = Adjustments.reset(draft)
+                        }
                     }
                     .font(.system(size: 12))
-                    .opacity(0.55)
+                    .opacity(modifiedCount == 0 ? 0.25 : 0.7)
+                    .disabled(modifiedCount == 0)
                     .padding(.bottom, 8)
                 }
                 .padding(20)
@@ -178,31 +162,52 @@ struct AmbianceEditor: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func sliderRow(
-        _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        display: String
-    ) -> some View {
-        VStack(spacing: 1) {
+    private var modifiedCount: Int { Adjustments.modifiedCount(in: draft) }
+
+    /// Une rangée du catalogue : titre, valeur, curseur — et un appui sur le
+    /// titre remet CE réglage au neutre, sans toucher aux autres.
+    private func adjustmentRow(_ spec: AdjustmentSpec) -> some View {
+        let binding = Binding<Double>(
+            get: { spec.value(in: draft) },
+            set: { spec.apply($0, to: &draft) }
+        )
+        let modified = spec.isModified(in: draft)
+        let display = spec.display(binding.wrappedValue)
+
+        return VStack(spacing: 1) {
             HStack {
-                Text(title)
-                    .font(.system(size: 13))
+                Button {
+                    withAnimation(.snappy(duration: 0.15)) { spec.reset(&draft) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(spec.title)
+                            .font(.system(size: 13))
+                        if modified {
+                            // Un point doré : ce réglage a été touché, et un
+                            // appui le remet au neutre.
+                            Circle()
+                                .fill(AuraTheme.gold)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!modified)
+                .accessibilityLabel(spec.title)
+                .accessibilityHint(modified ? "Remet au neutre" : "")
+
                 Spacer()
                 Text(display)
                     .font(.system(size: 11, design: .monospaced))
                     .monospacedDigit()
                     .opacity(0.5)
             }
-            Slider(value: value, in: range)
+            Slider(value: binding, in: spec.range)
                 .tint(AuraTheme.gold)
-                .accessibilityLabel(title)
+                .accessibilityLabel(spec.title)
                 .accessibilityValue(display)
         }
-    }
-
-    private func percent(_ value: Double) -> String {
-        "\(Int((value * 100).rounded())) %"
     }
 
     // MARK: - Rendu

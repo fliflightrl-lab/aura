@@ -61,8 +61,12 @@ public enum CameraLens: String, CaseIterable, Identifiable, Sendable {
 /// le main actor (`isCaptureAvailable`, flash, capture en cours) est protégé
 /// par `stateLock`.
 public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
-    public let frames: AsyncStream<Frame>
-    private let continuation: AsyncStream<Frame>.Continuation
+    /// Le flux de la session courante.
+    ///
+    /// Il change à chaque `start()` : un `AsyncStream` dont le consommateur a
+    /// été annulé est terminé pour de bon, et le réutiliser figerait l'aperçu.
+    public var frames: AsyncStream<Frame> { frameStream.stream }
+    private let frameStream = FrameStream()
 
     private let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -91,17 +95,12 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
 
     public override init() {
-        let (stream, continuation) = AsyncStream<Frame>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        self.frames = stream
-        self.continuation = continuation
         super.init()
     }
 
     deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        continuation.finish()
+        frameStream.finish()
     }
 
     // MARK: - État observable depuis le main actor
@@ -147,6 +146,10 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
                 do {
+                    // Flux neuf AVANT la première frame : `frames` est lu par
+                    // le consommateur juste après `start()`, et il doit
+                    // désigner cette session-ci.
+                    frameStream.renew()
                     try configure()
                     if !session.isRunning { session.startRunning() }
                     cont.resume()
@@ -168,7 +171,9 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         }
         pending?.cancel()
 
-        // On ne termine PAS `continuation` ici : `AsyncStream` ne se rouvre pas
+        // On ne termine PAS le flux ici : la session suivante en ouvre un
+        // neuf (voir `frameStream.renew()`), et terminer maintenant ferait
+        // sortir un consommateur qui s'apprête à redémarrer.
         // après `finish()`, et l'app doit pouvoir repasser au premier plan
         // après un passage en arrière-plan. Le flux meurt avec l'objet.
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -699,7 +704,7 @@ extension CameraSource: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         active?.appendVideo(pixelBuffer, at: time)
 
-        continuation.yield(Frame(pixelBuffer: pixelBuffer, timestamp: time.seconds))
+        frameStream.yield(Frame(pixelBuffer: pixelBuffer, timestamp: time.seconds))
     }
 }
 

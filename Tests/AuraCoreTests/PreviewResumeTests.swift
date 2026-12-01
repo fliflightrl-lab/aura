@@ -9,8 +9,11 @@ import Testing
 /// Elle journalise chaque appel : c'est l'ORDRE des appels qui prouve (ou non)
 /// qu'un arrêt tardif ne peut plus couper une session fraîchement relancée.
 private final class RestartableSource: FrameSource, @unchecked Sendable {
-    let frames: AsyncStream<Frame>
-    private let continuation: AsyncStream<Frame>.Continuation
+    /// Comme les vraies sources : un flux NEUF à chaque démarrage. C'est
+    /// précisément ce que l'ancien code ne faisait pas, et ce qui figeait
+    /// l'aperçu — ce faux reproduit donc la source réelle, pas un cas d'école.
+    var frames: AsyncStream<Frame> { stream.stream }
+    private let stream = FrameStream()
     private let lock = NSLock()
     private var _events: [String] = []
     private var emitter: Task<Void, Never>?
@@ -22,11 +25,6 @@ private final class RestartableSource: FrameSource, @unchecked Sendable {
     ///   - silentAfter: nombre de frames émises avant de se taire (session
     ///     suspendue par iOS sans prévenir).
     init(stopDelay: Duration = .milliseconds(120), silentAfter: Int? = nil) {
-        let (stream, continuation) = AsyncStream<Frame>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        self.frames = stream
-        self.continuation = continuation
         self.stopDelay = stopDelay
         self.silentAfter = silentAfter
     }
@@ -40,15 +38,17 @@ private final class RestartableSource: FrameSource, @unchecked Sendable {
         log("start")
         let buffer = try PixelBufferFactory.make(width: 32, height: 32)
         let limit = silentAfter
+        let stream = self.stream
+        stream.renew()
         emitter?.cancel()
-        emitter = Task.detached { [continuation] in
+        emitter = Task.detached {
             var sent = 0
             while !Task.isCancelled {
                 if let limit, sent >= limit {
                     try? await Task.sleep(for: .milliseconds(10))
                     continue
                 }
-                continuation.yield(Frame(pixelBuffer: buffer, timestamp: Double(sent)))
+                stream.yield(Frame(pixelBuffer: buffer, timestamp: Double(sent)))
                 sent += 1
                 try? await Task.sleep(for: .milliseconds(10))
             }
@@ -159,12 +159,11 @@ struct PreviewResumeTests {
     func watchdogWaitsForTheFirstFrame() async throws {
         // Fenêtre d'autorisation caméra ouverte : aucune image, et c'est normal.
         final class Silent: FrameSource, @unchecked Sendable {
-            let frames: AsyncStream<Frame>
+            private let stream = FrameStream()
+            var frames: AsyncStream<Frame> { stream.stream }
             private let lock = NSLock()
             private var starts = 0
-            init() {
-                frames = AsyncStream<Frame>.makeStream().stream
-            }
+            init() {}
             var startCount: Int { lock.withLock { starts } }
             func start() async throws { lock.withLock { starts += 1 } }
             func stop() async {}

@@ -9,8 +9,9 @@ import ImageIO
 /// Elle émet la même image à cadence fixe, comme le ferait un capteur,
 /// ce qui permet de tester la chaîne de rendu de bout en bout sans appareil.
 public final class FileFrameSource: FrameSource {
-    public let frames: AsyncStream<Frame>
-    private let continuation: AsyncStream<Frame>.Continuation
+    /// Flux de la session courante : un neuf à chaque `start()`.
+    public var frames: AsyncStream<Frame> { frameStream.stream }
+    private let frameStream = FrameStream()
     /// Frame de référence décodée une fois. Stockée en `Frame` (et non en
     /// `CVPixelBuffer` brut) car `Frame` porte le contrat Sendable : lecture seule.
     private let base: Frame
@@ -28,20 +29,19 @@ public final class FileFrameSource: FrameSource {
         }
         self.base = Frame(pixelBuffer: try Self.makePixelBuffer(from: image), timestamp: 0)
         self.interval = .seconds(1.0 / Double(max(1, framesPerSecond)))
-
-        let (stream, continuation) = AsyncStream<Frame>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        self.frames = stream
-        self.continuation = continuation
     }
 
     public func start() async throws {
-        await state.start { [base, interval, continuation] in
+        let stream = frameStream
+        let frame = base
+        let interval = self.interval
+        await state.start {
+            // Flux neuf : le précédent est mort avec son consommateur.
+            stream.renew()
             Task.detached {
                 var tick = 0.0
                 while !Task.isCancelled {
-                    continuation.yield(Frame(pixelBuffer: base.pixelBuffer, timestamp: tick))
+                    stream.yield(Frame(pixelBuffer: frame.pixelBuffer, timestamp: tick))
                     tick += 1.0 / 30.0
                     try? await Task.sleep(for: interval)
                 }
@@ -51,7 +51,7 @@ public final class FileFrameSource: FrameSource {
 
     public func stop() async {
         await state.stop()
-        continuation.finish()
+        frameStream.finish()
     }
 
     // MARK: - Décodage

@@ -18,7 +18,9 @@ struct CameraScreen: View {
     @State private var camera: CameraSource
     @State private var model: PreviewModel
     @State private var level = LevelModel()
-    @State private var group: PresetGroup = .ambiances
+    /// L'onglet ouvert par le carré : on rouvre là où on avait regardé.
+    @State private var pickerTab: LibraryTab = .ambiances
+    @State private var showPicker = false
     @State private var selected: FilmPreset = PresetLibrary.initial
     @State private var compositionAids = true
     @State private var flash: FlashMode = .off
@@ -103,12 +105,15 @@ struct CameraScreen: View {
 
             VStack(spacing: 0) {
                 topBar
-                Spacer(minLength: 8)
+                // L'aperçu prend tout l'espace que les commandes laissent :
+                // deux ressorts au lieu d'un, pour qu'il reste au centre de
+                // l'écran plutôt que collé sous l'en-tête.
+                Spacer(minLength: 6)
                 preview
                 Spacer(minLength: 6)
                 modeSwitch
                 shutterRow
-                bottomBar
+                selectionBar
             }
 
             if case .failed(let reason) = model.state {
@@ -154,6 +159,26 @@ struct CameraScreen: View {
             // est immédiat, y compris pendant un enregistrement.
             applyMirror()
             settingsStore.save(newValue)
+        }
+        .sheet(isPresented: $showPicker) {
+            PresetPicker(
+                tab: $pickerTab,
+                selectedID: selected.id,
+                ambiances: PresetLibrary.ambiances,
+                films: PresetLibrary.films,
+                mine: customEntries,
+                onSelect: { selected = $0 },
+                onCreate: {
+                    showPicker = false
+                    editorTarget = EditorTarget(seed: selected.preset, existing: false)
+                },
+                onEdit: { entry in
+                    showPicker = false
+                    if let custom = customPresets.first(where: { $0.id == entry.id }) {
+                        editorTarget = EditorTarget(seed: custom, existing: true)
+                    }
+                }
+            )
         }
         .sheet(item: $editorTarget) { target in
             AmbianceEditor(
@@ -226,6 +251,10 @@ struct CameraScreen: View {
             bottomControls
                 .padding(.bottom, 12)
         }
+        .overlay(alignment: .trailing) {
+            sideDock
+                .padding(.trailing, 8)
+        }
         .overlay {
             if let focusRing {
                 focusRingView(focusRing)
@@ -264,7 +293,18 @@ struct CameraScreen: View {
                 lensSwitch
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            SettingsDock(
+        }
+        .animation(.snappy(duration: 0.2), value: showsLensSwitch)
+    }
+
+    /// La barre latérale : les réglages de prise de vue, à la verticale sur le
+    /// bord droit de l'aperçu.
+    ///
+    /// Verticale et non plus horizontale : couchée en bas, elle poussait le
+    /// cadre vers le haut et prenait la place de l'image. Sur le bord, elle ne
+    /// coûte que la largeur d'une pastille.
+    private var sideDock: some View {
+        SettingsDock(
                 flash: $flash,
                 timer: $settings.timer,
                 ratio: $settings.ratio,
@@ -276,8 +316,6 @@ struct CameraScreen: View {
                 // empêcherait de la régler avant de basculer.
                 isMirrorAvailable: true
             )
-        }
-        .animation(.snappy(duration: 0.2), value: showsLensSwitch)
     }
 
     private var showsLensSwitch: Bool {
@@ -670,96 +708,111 @@ struct CameraScreen: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: - Barre du bas
+    // MARK: - Barre de sélection (tout en bas)
 
-    private var bottomBar: some View {
-        VStack(spacing: 13) {
-            header
+    /// Le choix du rendu, réduit à sa plus petite expression : un carré qui
+    /// montre le preset courant, son nom, et un crayon pour le retoucher.
+    ///
+    /// Toute la bande de presets a quitté cet endroit : elle prenait un tiers
+    /// de l'écran pour un choix qu'on fait une fois par photo. Le carré ouvre
+    /// le sélecteur à deux onglets, où les presets ont la place de se décrire.
+    private var selectionBar: some View {
+        HStack(spacing: 12) {
+            swatchButton
 
-            groupSwitch
-            presetStrip
-        }
-        .padding(.top, 16)
-        .padding(.bottom, 18)
-        .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: .rect(cornerRadius: 32))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-    }
-
-    private var header: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(selected.name)
-                    .font(.system(size: 18, weight: .regular, design: .serif))
-
-                // Modifier une ambiance maison se fait là où on lit son nom.
-                if let custom = selectedCustom {
-                    Button {
-                        editorTarget = EditorTarget(seed: custom, existing: true)
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 26, height: 26)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
+                    .font(.system(size: 16, weight: .regular, design: .serif))
+                    .lineLimit(1)
+                Text(selected.stock.uppercased())
+                    .font(.system(size: 9, weight: .medium))
+                    .tracking(1.2)
                     .opacity(0.5)
-                    .accessibilityLabel("Modifier l'ambiance \(custom.name)")
-                }
+                    .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { openPicker() }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(selected.name), \(selected.stock)")
+            .accessibilityAddTraits(.isButton)
 
-            Text(selected.stock.uppercased())
-                .font(.system(size: 10, weight: .medium))
-                .tracking(1.4)
-                .opacity(0.5)
-
-            Text(selected.note)
-                .font(.system(size: 11, weight: .regular))
-                .opacity(0.4)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(height: 28)
-                .padding(.horizontal, 24)
-        }
-    }
-
-    private var groupSwitch: some View {
-        HStack(spacing: 3) {
-            ForEach(visibleGroups) { candidate in
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        group = candidate
-                    }
-                } label: {
-                    Text(candidate.title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .tracking(0.8)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background {
-                            if group == candidate {
-                                Capsule().fill(.primary.opacity(0.14))
-                            }
-                        }
+            Button {
+                if let custom = selectedCustom {
+                    editorTarget = EditorTarget(seed: custom, existing: true)
+                } else {
+                    editorTarget = EditorTarget(seed: selected.preset, existing: false)
                 }
-                .buttonStyle(.plain)
+            } label: {
+                Image(systemName: selectedCustom == nil ? "plus" : "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 34, height: 34)
+                    .contentShape(.circle)
             }
+            .buttonStyle(.plain)
+            .opacity(0.65)
+            .accessibilityLabel(
+                selectedCustom == nil
+                    ? "Créer une ambiance à partir de \(selected.name)"
+                    : "Modifier \(selected.name)"
+            )
         }
-        .padding(3)
-        .background(Capsule().fill(.primary.opacity(0.05)))
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 7)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
     }
 
-    /// « Mes ambiances » n'apparaît qu'une fois la première créée : un onglet
-    /// vide au premier lancement n'apprend rien à personne.
-    private var visibleGroups: [PresetGroup] {
-        customPresets.isEmpty ? [.ambiances, .films] : PresetGroup.allCases
+    /// Le petit carré de gauche : la couleur du preset, et l'entrée du sélecteur.
+    ///
+    /// Un carré et pas un cercle : c'est la forme de l'image qu'il annonce, et
+    /// il se distingue d'un coup d'œil des pastilles rondes des réglages.
+    private var swatchButton: some View {
+        Button {
+            openPicker()
+        } label: {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(swatchGradient)
+                .frame(width: 42, height: 42)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    // Le chevron dit qu'il y a quelque chose derrière. Sans
+                    // lui, un carré de couleur ressemble à un aperçu figé.
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 8, weight: .bold))
+                        .padding(3)
+                        .background(Circle().fill(.black.opacity(0.45)))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(3)
+                }
+                .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choisir une ambiance ou une pellicule, \(selected.name)")
     }
 
-    private var visiblePresets: [FilmPreset] {
-        group == .mine
-            ? customPresets.map(PresetLibrary.entry(for:))
-            : PresetLibrary.presets(in: group)
+    /// Le dégradé du carré, déduit du preset : froid quand la température est
+    /// basse, chaud quand elle est haute, et saturé comme l'image le sera.
+    private var swatchGradient: LinearGradient {
+        let preset = selected.preset
+        // 2500 K → bleu (0.58), 6500 K → neutre (0.09), 9000 K → orangé (0.03).
+        let warm = min(max((preset.temperature - 2500) / 6500, 0), 1)
+        let hue = 0.58 - warm * 0.55
+        let saturation = min(max(preset.saturation * 0.45, 0.05), 0.85)
+        let brightness = min(max(0.62 + preset.exposure * 0.12, 0.25), 0.95)
+        return LinearGradient(
+            colors: [
+                Color(hue: hue, saturation: saturation * 0.55, brightness: brightness),
+                Color(hue: hue, saturation: saturation, brightness: brightness * 0.55),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     /// L'ambiance maison sélectionnée, s'il y en a une.
@@ -767,47 +820,18 @@ struct CameraScreen: View {
         customPresets.first { $0.id == selected.id }
     }
 
-    private var presetStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(visiblePresets) { entry in
-                    Button {
-                        selected = entry
-                    } label: {
-                        Text(entry.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .lineLimit(1)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 8)
-                            .background {
-                                Capsule().fill(
-                                    .primary.opacity(selected == entry ? 0.17 : 0.05)
-                                )
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
+    private var customEntries: [FilmPreset] {
+        customPresets.map(PresetLibrary.entry(for:))
+    }
 
-                // La création vit au bout de la bande : on part de ce qu'on
-                // regarde, pas d'un formulaire vierge.
-                Button {
-                    editorTarget = EditorTarget(seed: selected.preset, existing: false)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Créer")
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(.primary.opacity(0.05)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Créer une ambiance à partir de \(selected.name)")
-            }
-            .padding(.horizontal, 16)
-        }
+    private func openPicker() {
+        // On ouvre sur l'onglet du preset courant : tomber sur Pellicules en
+        // regardant une ambiance maison fait chercher ce qu'on a sous les yeux.
+        pickerTab = LibraryTab.containing(
+            presetID: selected.id,
+            in: [.ambiances: PresetLibrary.ambiances + customEntries, .films: PresetLibrary.films]
+        )
+        showPicker = true
     }
 
     // MARK: - Photo
@@ -1048,14 +1072,10 @@ struct CameraScreen: View {
         if let match = PresetLibrary.all.first(where: { $0.id == saved.presetID }) {
             selected = match
             pipeline.preset = match.preset
-            group = PresetGroup.allCases.first {
-                PresetLibrary.presets(in: $0).contains { $0.id == match.id }
-            } ?? .ambiances
         } else if let custom = customPresets.first(where: { $0.id == saved.presetID }) {
             // Une ambiance maison survit au relancement comme les autres.
             selected = PresetLibrary.entry(for: custom)
             pipeline.preset = custom
-            group = .mine
         }
         compositionAids = saved.compositionAids
         settings = settingsStore.load()
@@ -1080,7 +1100,6 @@ struct CameraScreen: View {
 
     private func saveCustom(_ preset: AmbiancePreset) {
         customPresets = customStore.save(preset)
-        group = .mine
         // Passer par `selected` plutôt que d'écrire le pipeline : c'est le même
         // chemin que pour les presets livrés, donc le même rendu et la même
         // persistance.
@@ -1092,9 +1111,6 @@ struct CameraScreen: View {
         customPresets = customStore.delete(id: id)
         if selected.id == id {
             selected = PresetLibrary.initial
-        }
-        if customPresets.isEmpty {
-            group = .ambiances
         }
     }
 

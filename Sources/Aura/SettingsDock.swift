@@ -1,15 +1,14 @@
 import AuraCore
 import SwiftUI
 
-/// La barre de réglages du bas : cinq pastilles de verre, une par réglage.
+/// La barre latérale : cinq pastilles de verre, une par réglage.
 ///
-/// Chaque appui fait avancer un réglage d'un cran, et la valeur courante se lit
-/// sous la pastille. Pas de menu, pas de feuille : on règle sans quitter le
-/// cadrage, ce qui est le seul intérêt d'avoir ces boutons sous le pouce.
+/// Posée sur le bord de l'aperçu, elle remplace la bande d'outils du bas pour
+/// laisser au cadre toute la hauteur de l'écran. Chaque appui fait avancer un
+/// réglage d'un cran, et la valeur courante se lit sous la pastille.
 ///
-/// Les pastilles sont circulaires (le cercle est le seul contour qui reste
-/// lisible quand le verre se déforme) et groupées par une capsule discrète :
-/// une barre, pas cinq boutons épars.
+/// Les pastilles restent circulaires : c'est le seul contour qui garde sa
+/// lisibilité quand le verre se déforme.
 struct SettingsDock: View {
     @Binding var flash: FlashMode
     @Binding var timer: SelfTimer
@@ -23,7 +22,7 @@ struct SettingsDock: View {
     let isMirrorAvailable: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
+        VStack(spacing: 4) {
             item(
                 systemImage: flashSymbol,
                 caption: flashCaption,
@@ -49,6 +48,7 @@ struct SettingsDock: View {
                 caption: ratio.title,
                 isActive: ratio != .full,
                 isEnabled: true,
+                showsCaption: true,
                 label: "Cadrage : \(ratio.title)"
             ) {
                 ratio = ratio.next
@@ -76,7 +76,7 @@ struct SettingsDock: View {
                 compositionAids.toggle()
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 6)
         .background(Capsule().fill(.primary.opacity(0.06)))
     }
@@ -86,29 +86,36 @@ struct SettingsDock: View {
         caption: String,
         isActive: Bool,
         isEnabled: Bool,
+        showsCaption: Bool = false,
         label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                // La valeur n'apparaît que quand le réglage est actif :
+                // cinq libellés permanents transformeraient la barre en
+                // panneau de réglages, ce qu'elle n'est pas.
+                if isActive || showsCaption {
+                    Text(caption)
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(0.3)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .opacity(isEnabled ? (isActive ? 0.9 : 0.5) : 0.2)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
+                }
+
                 Image(systemName: systemImage)
                     .font(.system(size: 15, weight: .regular))
                     .foregroundStyle(
                         isActive ? AuraTheme.gold : Color.primary.opacity(isEnabled ? 0.85 : 0.25)
                     )
-                    .frame(width: 42, height: 42)
+                    .frame(width: 40, height: 40)
                     .contentShape(.circle)
                     .glassEffect(.regular.interactive(), in: .circle)
-
-                Text(caption)
-                    .font(.system(size: 8, weight: .semibold))
-                    .tracking(0.4)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-                    .opacity(isEnabled ? (isActive ? 0.85 : 0.45) : 0.2)
-                    .frame(width: 46)
             }
+            .frame(height: 40)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
