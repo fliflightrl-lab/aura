@@ -34,6 +34,7 @@ struct CameraScreen: View {
     @State private var elapsedTask: Task<Void, Never>?
     @State private var customPresets: [AmbiancePreset] = []
     @State private var editorTarget: EditorTarget?
+    @State private var focusRing: FocusRing?
 
     private let pipeline: CoreImagePipeline
     private let store = PresetStore()
@@ -49,6 +50,12 @@ struct CameraScreen: View {
         let id = UUID()
         let seed: AmbiancePreset
         let existing: Bool
+    }
+
+    /// Le cercle de mise au point, dans le repère de l'aperçu.
+    private struct FocusRing: Identifiable {
+        let id = UUID()
+        let point: CGPoint
     }
 
     /// Ce que fait le déclencheur : une photo, ou une vidéo filtrée.
@@ -154,12 +161,59 @@ struct CameraScreen: View {
         }
         .aspectRatio(previewAspect, contentMode: .fit)
         .clipped()
+        // L'appui vit sur une couche transparente : la vue Metal n'a pas de
+        // geste propre, et le cadrage de l'aperçu est déjà la bonne géométrie.
+        .overlay {
+            GeometryReader { geometry in
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(coordinateSpace: .local) { location in
+                        focus(at: location, in: geometry.size)
+                    }
+            }
+        }
+        .overlay {
+            if let focusRing {
+                focusRingView(focusRing)
+            }
+        }
         .overlay(alignment: .top) {
             if let banner {
                 bannerView(banner)
                     .padding(.top, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
+        }
+    }
+
+    /// Le cercle de mise au point : il montre où l'appui a été pris. Sans lui,
+    /// un appui sans effet visible se lit comme un appui perdu.
+    private func focusRingView(_ ring: FocusRing) -> some View {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .strokeBorder(AuraTheme.gold, lineWidth: 1.4)
+            .frame(width: 66, height: 66)
+            .position(ring.point)
+            .transition(.scale(scale: 1.4).combined(with: .opacity))
+            .allowsHitTesting(false)
+    }
+
+    /// Met au point là où on a touché.
+    ///
+    /// Le cercle disparaît tout seul, et seulement s'il s'agit encore du
+    /// dernier appui : un second appui ne doit pas être effacé par la minuterie
+    /// du premier.
+    private func focus(at location: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        camera.focus(at: CGPoint(x: location.x / size.width, y: location.y / size.height))
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+
+        let ring = FocusRing(point: location)
+        withAnimation(.easeOut(duration: 0.14)) { focusRing = ring }
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard focusRing?.id == ring.id else { return }
+            withAnimation(.easeIn(duration: 0.3)) { focusRing = nil }
         }
     }
 

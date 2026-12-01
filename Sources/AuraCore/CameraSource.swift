@@ -271,6 +271,44 @@ public final class CameraSource: NSObject, FrameSource, @unchecked Sendable {
         applyOrientation()
     }
 
+    // MARK: - Mise au point
+
+    /// Met au point et règle l'exposition au point touché.
+    ///
+    /// `point` est normalisé dans le repère de l'aperçu (origine en haut à
+    /// gauche). La conversion vers le repère capteur vit dans `FocusPoint`.
+    ///
+    /// Tout est facultatif côté matériel : si l'appareil ne sait pas déplacer
+    /// son point de mise au point, on ne touche à rien et l'autofocus continu
+    /// garde la main. C'est le comportement voulu — mieux vaut l'autofocus par
+    /// défaut qu'un réglage qui laisse l'image floue.
+    public func focus(at point: CGPoint) {
+        let target = FocusPoint.devicePoint(fromPreview: point)
+
+        // L'appareil est relu DANS la file de session plutôt que capturé :
+        // `AVCaptureDevice` n'est pas `Sendable`, et la configuration doit de
+        // toute façon se faire sur la file qui possède la session.
+        sessionQueue.async { [self] in
+            guard let device = stateLock.withLock({ videoInput?.device }),
+                  (try? device.lockForConfiguration()) != nil
+            else { return }
+            defer { device.unlockForConfiguration() }
+
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = target
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = target
+                if device.isExposureModeSupported(.autoExpose) {
+                    device.exposureMode = .autoExpose
+                }
+            }
+        }
+    }
+
     // MARK: - Capture
 
     /// Capture une photo pleine résolution et rend ses pixels prêts à filtrer.
